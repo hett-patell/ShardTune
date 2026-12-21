@@ -28,7 +28,14 @@ function connectPort() {
 function handleDisconnect(connection) {
   if (port !== connection) return;
   port = null;
-  if (activePanel === 'artist-releases') closeSheet();
+  if (activePanel === 'artist-releases') {
+    // The next connection might have a different Spotify session. Discard
+    // returned catalog data, but keep the text the user entered.
+    artistBrowser.close();
+    artistOpener = null;
+    podcastResults.replaceChildren();
+    openSheet('search', 'Search', undefined, searchInput);
+  }
   if (activePanel === 'playlist' && selectedPlaylist?.loading) showPlaylistReadError('Connection lost. Try again when ShardTune reconnects.');
   sessionReady = false;
   if (activePanel === 'search') searchDisconnected();
@@ -163,6 +170,7 @@ let artistOpener = null;
 const artistBrowser = bindArtistBrowser({
   send, list: $('artist-releases-list'), more: $('artist-releases-more'),
   status: $('artist-releases-status'), link: $('artist-releases-link'),
+  continuation: $('artist-releases-continue'),
 });
 
 // --- Greeting ---

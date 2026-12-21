@@ -1,5 +1,5 @@
 const idPattern = /^[a-zA-Z0-9]{22}$/;
-const PAGE_SIZE = 10; // Personal Get Artist's Albums caps each page at ten.
+export const ARTIST_RELEASE_PAGE_SIZE = 10; // Personal Get Artist's Albums caps each page at ten.
 export const releaseGroups = [
   ['album', 'Albums'], ['single', 'Singles'], ['appears_on', 'Appears on'],
   ['compilation', 'Compilations'], ['other', 'Other releases'],
@@ -14,7 +14,7 @@ export function artistReleasesPath(artistId, offset = 0) {
   if (!isSpotifyCatalogId(artistId)) throw new Error('Invalid Spotify artist ID.');
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid Spotify release page.');
   // Personal returns all groups when include_groups is omitted.
-  return `/artists/${artistId}/albums?limit=${PAGE_SIZE}&offset=${offset}`;
+  return `/artists/${artistId}/albums?limit=${ARTIST_RELEASE_PAGE_SIZE}&offset=${offset}`;
 }
 
 function followingOffset(next, artistId, current) {
@@ -35,7 +35,7 @@ function followingOffset(next, artistId, current) {
 export function artistReleasePage(page, artistId, offset) {
   if (!Array.isArray(page?.items)) throw new Error('Spotify did not return a release list.');
   const items = [];
-  for (const album of page.items.slice(0, PAGE_SIZE)) {
+  for (const album of page.items.slice(0, ARTIST_RELEASE_PAGE_SIZE)) {
     if (!isSpotifyCatalogId(album?.id)) continue;
     // album_type does not describe this artist's relationship to the release.
     items.push({

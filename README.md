@@ -44,7 +44,7 @@ Full player controls right from the popup — no need to tab over to Spotify.
 - **Like/Save** — save tracks to your library instantly
 - **Playlists** — choose one from your library or paste an `open.spotify.com/playlist/…` link or `spotify:playlist:…` URI. Browse tracks and episodes 50 items at a time. [Spotify Personal](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026) allows reading accessible user-owned playlists without owning or collaborating on them. Private or Spotify editorial playlists can still be unavailable. Tracks play in playlist context; episodes link to Spotify. Browsing never starts playback.
 - **Device Switching** — move playback between Spotify Connect devices
-- **Artist releases** — select **Browse** beside an artist in Search to see their albums, singles, appearances and compilations. Select **Load more** for the next page, or open a release on Spotify. Clicking the artist name still plays the artist.
+- **Artist releases** — select **Browse** beside an artist in Search to preview up to two pages of their albums, singles, appearances and compilations. Open any release or the full artist discography on Spotify. Clicking the artist name still plays the artist.
 - **Copy Track Link** — one-click copy to clipboard
 - **Sleep Timer** — 15/30/45/60 min presets or custom duration (up to 8 hours), with live countdown badge
 - **Session Stats** — minutes listened, skips, unique artists, day streak

@@ -133,6 +133,8 @@ dialog::backdrop {background:var(--bg)}
 .sheet-body .row {min-height:44px}
 dialog:has([data-panel="artist-releases"]:not([hidden])) #sheet-title {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #artist-releases-list section {margin-block-end:14px}
+#artist-releases-more[aria-disabled="true"] {opacity:.42;cursor:not-allowed}
+#artist-releases-continue {text-decoration:none}
 :root[data-theme="record-sleeve"] #artist-releases-link .on-dark {display:none}
 :root[data-theme="record-sleeve"] #artist-releases-link .on-light {display:block}
 #playlist-link-help,#playlist-page-status:not(:empty) {margin-top:8px}

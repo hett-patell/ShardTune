@@ -9,7 +9,7 @@ export function artistBrowseAction(uri, name) {
   return `<button type="button" class="text-btn artist-browse" data-artist-id="${id}" data-artist-name="${esc(name)}" aria-label="Browse releases by ${esc(name)}">Browse</button>`;
 }
 
-export function bindArtistBrowser({send, list, more, status, link}) {
+export function bindArtistBrowser({send, list, more, status, link, continuation}) {
   let current = null;
   let rendered = 0;
   const sections = new Map();
@@ -21,8 +21,9 @@ export function bindArtistBrowser({send, list, more, status, link}) {
       sections.clear();
       list.replaceChildren();
       link.removeAttribute('href');
+      continuation.removeAttribute('href');
       if (view) {
-        link.href = 'https://open.spotify.com/artist/' + view.artistId;
+        link.href = continuation.href = 'https://open.spotify.com/artist/' + view.artistId;
         for (const [group, title] of releaseGroups) {
           const section = document.createElement('section');
           const heading = document.createElement('h3');
@@ -36,7 +37,7 @@ export function bindArtistBrowser({send, list, more, status, link}) {
       }
     }
     if (!view) {
-      more.hidden = true;
+      more.hidden = continuation.hidden = true;
       status.textContent = '';
       return;
     }
@@ -63,11 +64,17 @@ export function bindArtistBrowser({send, list, more, status, link}) {
       section.hidden = false;
       section.append(row);
     }
+    const finished = view.nextOffset === null;
     status.textContent = view.error || (view.loading ? 'Loading releases…'
-      : !view.items.length ? (view.nextOffset === null ? 'No releases found for this artist.' : 'No releases on this page.')
+      : view.limited ? 'More releases are available on Spotify.'
+      : !view.items.length ? (finished ? 'No releases found for this artist.' : 'No releases on this page.')
       : 'Open a release on Spotify.');
-    more.hidden = view.nextOffset === null;
-    more.disabled = view.loading;
+    continuation.hidden = !finished;
+    if (finished && document.activeElement === more) continuation.focus();
+    more.hidden = finished;
+    // Keep the keyboard position while a page loads; the pager rejects
+    // activations while a request is pending.
+    more.setAttribute('aria-disabled', String(view.loading));
     more.textContent = view.error ? 'Retry' : 'Load more';
   }
 
