@@ -1,5 +1,8 @@
 import { esc, safeImg, fmt } from '../utils/dom.js';
+import { parsePlaylistLink, playlistPageView, PLAYLIST_PAGE_SIZE } from '../utils/playlist-link.js';
 import { initTheme } from '../utils/theme.js';
+import { artistBrowseAction, bindArtistBrowser } from './artist-releases.js';
+import { podcastResultsHTML } from './podcast-search.js';
 
 initTheme();
 
@@ -25,7 +28,17 @@ function connectPort() {
 function handleDisconnect(connection) {
   if (port !== connection) return;
   port = null;
+  if (activePanel === 'artist-releases') {
+    // The next connection might have a different Spotify session. Discard
+    // returned catalog data, but keep the text the user entered.
+    artistBrowser.close();
+    artistOpener = null;
+    podcastResults.replaceChildren();
+    openSheet('search', 'Search', undefined, searchInput);
+  }
+  if (activePanel === 'playlist' && selectedPlaylist?.loading) showPlaylistReadError('Connection lost. Try again when ShardTune reconnects.');
   sessionReady = false;
+  if (activePanel === 'search') searchDisconnected();
   resetPlayerDataRequests();
   resetControls();
   setSleepExpiry(null);
@@ -153,6 +166,12 @@ let activePanel = null;
 let sheetOpener = null;
 let selectedPlaylist = null;
 let playlistOpener = null;
+let artistOpener = null;
+const artistBrowser = bindArtistBrowser({
+  send, list: $('artist-releases-list'), more: $('artist-releases-more'),
+  status: $('artist-releases-status'), link: $('artist-releases-link'),
+  continuation: $('artist-releases-continue'),
+});
 
 // --- Greeting ---
 
@@ -259,7 +278,8 @@ els.changeClientIdBtn.addEventListener('click', () => {
 // --- Trays ---
 
 function openSheet(panel, title, opener, focus = els.settingsBack) {
-  const back = panel === 'playlist' ? 'Back to playlists'
+  const back = panel === 'artist-releases' ? 'Back to search'
+    : panel === 'playlist' ? 'Back to playlists'
     : opener === els.settingsAuthBtn ? 'Back to welcome' : 'Back to player';
   setButtonLabel(els.settingsBack, back);
   for (const section of panels) section.hidden = section.dataset.panel !== panel;
@@ -275,7 +295,12 @@ function openSheet(panel, title, opener, focus = els.settingsBack) {
 
 function closeSheet() {
   if (!els.sheet.open) return;
-  if (activePanel === 'search') resetSearch();
+  if (activePanel === 'artist-releases') {
+    artistBrowser.close();
+    artistOpener = null;
+    resetSearch();
+  } else if (activePanel === 'search') resetSearch();
+  clearPlaylistLink();
   activePanel = null;
   playlistOpener = selectedPlaylist = null;
   els.sheetToast.textContent = '';
@@ -285,7 +310,11 @@ function closeSheet() {
 }
 
 function backFromSheet() {
-  if (activePanel === 'playlist') {
+  if (activePanel === 'artist-releases') {
+    artistBrowser.close();
+    openSheet('search', 'Search', undefined, artistOpener?.isConnected ? artistOpener : searchInput);
+    artistOpener = null;
+  } else if (activePanel === 'playlist') {
     openSheet('playlists', 'Playlists');
     if (playlistOpener?.isConnected) playlistOpener.focus();
     playlistOpener = selectedPlaylist = null;
@@ -415,19 +444,48 @@ function showUpdateStatus(updateInfo) {
 // --- Search ---
 
 const searchInput = $('search-input');
-const searchResults = $('search-results');
+const searchResults = $('music-search-results');
+const podcastResults = $('podcast-search-results');
+const searchTabs = [$('search-music-tab'), $('search-podcasts-tab')];
 let searchTimeout = null;
 let searchSeq = 0;
+let podcastMode = false;
+
+function currentSearchResults() {
+  return podcastMode ? podcastResults : searchResults;
+}
+
+function selectSearchMode(podcasts) {
+  podcastMode = podcasts;
+  searchResults.hidden = podcasts;
+  podcastResults.hidden = !podcasts;
+  $('podcast-source').hidden = !podcasts;
+  searchInput.placeholder = podcasts ? 'Show or episode' : 'Track or artist';
+  searchTabs.forEach((tab, index) => {
+    const selected = podcasts === (index === 1);
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  });
+}
 
 function searchHint() {
-  searchResults.innerHTML = '<p class="empty">Enter at least two characters to find a track or artist.</p>';
+  const what = podcastMode ? 'a show or episode' : 'a track or artist';
+  currentSearchResults().innerHTML = `<p class="empty">Enter at least two characters to find ${what}.</p>`;
 }
 
 function resetSearch() {
   clearTimeout(searchTimeout);
   searchSeq++;
+  selectSearchMode(false);
   searchInput.value = '';
+  podcastResults.textContent = '';
   searchHint();
+}
+
+function searchDisconnected() {
+  clearTimeout(searchTimeout);
+  searchSeq++;
+  currentSearchResults().innerHTML = '<p class="empty">Connection lost. Once reconnected, edit your search to try again.</p>';
 }
 
 $('search-btn').addEventListener('click', e => {
@@ -435,7 +493,7 @@ $('search-btn').addEventListener('click', e => {
   openSheet('search', 'Search', e.currentTarget, searchInput);
 });
 
-searchInput.addEventListener('input', () => {
+function searchCatalog() {
   clearTimeout(searchTimeout);
   const seq = ++searchSeq;
   const query = searchInput.value.trim();
@@ -443,10 +501,34 @@ searchInput.addEventListener('input', () => {
     searchHint();
     return;
   }
-  searchResults.innerHTML = '<p class="empty">Searching…</p>';
+  currentSearchResults().innerHTML = '<p class="empty">Searching…</p>';
+  const types = podcastMode ? ['show', 'episode'] : ['track', 'artist'];
   searchTimeout = setTimeout(() => {
-    send({ action: 'search', query, types: ['track', 'artist'], limit: 8, seq });
+    if (activePanel !== 'search' || seq !== searchSeq) return;
+    if (!send({ action: 'search', query, types, limit: 8, seq })) searchDisconnected();
   }, 300);
+}
+
+searchInput.addEventListener('input', searchCatalog);
+searchTabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => {
+    if (podcastMode === (index === 1)) return;
+    selectSearchMode(index === 1);
+    searchCatalog();
+  });
+  tab.addEventListener('keydown', event => {
+    let next;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight': next = 1 - index; break;
+      case 'Home': next = 0; break;
+      case 'End': next = 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    searchTabs[next].focus();
+    searchTabs[next].click();
+  });
 });
 
 function renderSearchRow(item, type) {
@@ -461,7 +543,7 @@ function renderSearchRow(item, type) {
       <span class="row-art${isArtist ? ' round' : ''}">${img ? `<img src="${safeImg(img)}" alt="">` : ''}</span>
       <span><span class="row-name">${name}</span><span class="row-sub">${esc(subtitle)}</span></span>
     </button>
-    ${isArtist ? '' : `<button type="button" class="icon-btn search-action-btn" data-uri="${uri}" aria-label="Add ${name} to queue" title="Add to queue">
+    ${isArtist ? artistBrowseAction(item.uri, item.name) : `<button type="button" class="icon-btn search-action-btn" data-uri="${uri}" aria-label="Add ${name} to queue" title="Add to queue">
       <svg class="icon" aria-hidden="true"><use href="ui.svg#plus"></use></svg>
     </button>`}
   </div>`;
@@ -529,6 +611,14 @@ function renderSearchResults(data, error) {
     });
   });
 }
+
+searchResults.addEventListener('click', event => {
+  const button = event.target.closest('.artist-browse');
+  if (!button || activePanel !== 'search' || !authenticated) return;
+  artistOpener = button;
+  openSheet('artist-releases', 'Releases: ' + (button.dataset.artistName || 'Artist'));
+  artistBrowser.open(button.dataset.artistId);
+});
 
 // --- Waveform ---
 
@@ -621,6 +711,8 @@ function resetPlayerView() {
   els.queueList.innerHTML = '<p class="empty">Waiting for playback…</p>';
   els.playlistsList.innerHTML = '<p class="empty">Waiting for playlists…</p>';
   els.playlistItems.innerHTML = '';
+  clearPlaylistLink();
+  $('playlist-source').removeAttribute('href');
   els.deviceDropdown.innerHTML = '';
 }
 
@@ -912,127 +1004,203 @@ function renderQueue(data) {
 
 // --- Playlists ---
 
-function renderPlaylists(data) {
-  
-  if (!data) {
-    els.playlistsList.innerHTML = '<p class="empty">No data received</p>';
-    return;
-  }
-  
-  if (!data.items) {
-    els.playlistsList.innerHTML = '<p class="empty">No items in response</p>';
-    return;
-  }
-  
-  if (!data.items.length) {
-    els.playlistsList.innerHTML = '<p class="empty">No playlists found</p>';
-    return;
-  }
+const playlistLinkInput = $('playlist-link-input');
+const playlistLinkError = $('playlist-link-error');
+const playlistPrev = $('playlist-prev');
+const playlistNext = $('playlist-next');
+const playlistRetry = $('playlist-retry');
+const playlistPageStatus = $('playlist-page-status');
+const playlistSource = $('playlist-source');
+const playlistPageControls = [playlistPrev, playlistNext, playlistRetry];
+let playlistRequestSeq = 0;
 
-  const html = data.items.slice(0, 8).map(p => {
-    const artUrl = p.images?.[2]?.url || p.images?.[0]?.url || '';
-    const artHtml = artUrl ? `<img src="${safeImg(artUrl)}" alt="">` : '';
-    const contextUri = p.uri || '';
-    const pid = contextUri.split(':').pop() || '';
-    return `
-      <button type="button" class="row playlist-item" data-context-uri="${esc(contextUri)}" data-pid="${esc(pid)}" title="${esc(p.name || '')}">
-        <span class="row-art">${artHtml}</span>
-        <span class="row-main row-name">${esc(p.name || '')}</span>
-      </button>`;
-  }).join('');
-
-  els.playlistsList.innerHTML = html;
-
-  els.playlistsList.querySelectorAll('.playlist-item[data-context-uri]').forEach(el => {
-    el.addEventListener('click', () => {
-      const contextUri = el.dataset.contextUri;
-      const pid = el.dataset.pid;
-      if (!pid) return;
-      const name = el.querySelector('.row-name').textContent || 'Playlist';
-      openPlaylistBrowser(pid, contextUri, name, el);
-    });
-  });
+function clearPlaylistLink() {
+  playlistLinkInput.value = '';
+  playlistLinkInput.removeAttribute('aria-invalid');
+  playlistLinkError.textContent = '';
 }
 
-// --- Playlist Track Browser ---
+playlistLinkInput.addEventListener('input', () => {
+  playlistLinkInput.removeAttribute('aria-invalid');
+  playlistLinkError.textContent = '';
+});
+
+$('playlist-link-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const id = parsePlaylistLink(playlistLinkInput.value);
+  if (!id) {
+    playlistLinkInput.setAttribute('aria-invalid', 'true');
+    playlistLinkError.textContent = 'Paste an open.spotify.com playlist link or a spotify:playlist: URI.';
+    playlistLinkInput.focus();
+    return;
+  }
+  clearPlaylistLink();
+  openPlaylistBrowser(id, 'Shared playlist', playlistLinkInput);
+});
+
+function renderPlaylists(data) {
+  if (!Array.isArray(data?.items)) {
+    els.playlistsList.innerHTML = '<p class="empty">Could not read your playlist library.</p>';
+    return;
+  }
+  const rows = [];
+  for (const p of data.items.slice(0, 8)) {
+    const pid = parsePlaylistLink(p?.uri || 'spotify:playlist:' + p?.id);
+    if (!pid) continue;
+    const artUrl = p.images?.[2]?.url || p.images?.[0]?.url || '';
+    const artHtml = artUrl ? `<img src="${safeImg(artUrl)}" alt="">` : '';
+    rows.push(`<button type="button" class="row playlist-item" data-pid="${pid}" title="${esc(p.name || '')}">
+        <span class="row-art">${artHtml}</span>
+        <span class="row-main row-name">${esc(p.name || '')}</span>
+      </button>`);
+  }
+  els.playlistsList.innerHTML = rows.join('') || '<p class="empty">No playlists in your library.</p>';
+}
+
+els.playlistsList.addEventListener('click', e => {
+  const row = e.target.closest('button.playlist-item');
+  if (row) openPlaylistBrowser(row.dataset.pid, row.querySelector('.row-name').textContent || 'Playlist', row);
+});
 
 $('playlists-btn').addEventListener('click', e => {
   openSheet('playlists', 'Playlists', e.currentTarget);
 });
 
-els.playlistPlay.addEventListener('click', () => {
-  const contextUri = selectedPlaylist?.contextUri;
-  if (!contextUri) return;
-  send({ action: 'play-playlist', contextUri, deviceId: lastDeviceId });
+function playFromPlaylist(position = null) {
+  const playlist = selectedPlaylist;
+  if (!playlist?.canPlayContext) return;
+  if (position !== null && (playlist.loading || !Number.isSafeInteger(position) || position < 0)) return;
+  const { contextUri } = playlist;
+  const command = position === null ? { action: 'play-playlist', contextUri }
+    : { action: 'play', contextUri, offset: { position } };
+  if (!send({ ...command, deviceId: lastDeviceId })) {
+    showToast('Could not reach ShardTune. Try again.');
+    return;
+  }
   setPlaying(true);
   startProgressTimer();
   closeSheet();
+}
+
+els.playlistPlay.addEventListener('click', () => playFromPlaylist());
+els.playlistItems.addEventListener('click', e => {
+  const row = e.target.closest('button.pl-track');
+  if (row) playFromPlaylist(Number(row.dataset.position));
 });
 
-function openPlaylistBrowser(pid, contextUri, name, opener) {
-  selectedPlaylist = { pid, contextUri };
+function openPlaylistBrowser(pid, name, opener) {
+  const contextUri = 'spotify:playlist:' + pid;
+  selectedPlaylist = { pid, contextUri, history: [], loading: false, canPlayContext: false };
   playlistOpener = opener;
-  els.playlistPlay.disabled = !contextUri;
+  playlistSource.href = 'https://open.spotify.com/playlist/' + pid;
   openSheet('playlist', name);
-  els.playlistItems.innerHTML = '<p class="empty">Loading…</p>';
-  send({ action: 'get-playlist-tracks', playlistId: pid, contextUri });
+  requestPlaylistPage(0);
+}
+
+function requestPlaylistPage(offset) {
+  const p = selectedPlaylist;
+  if (!p || p.loading) return;
+  p.loading = true;
+  p.offset = offset;
+  p.nextOffset = null;
+  p.seq = ++playlistRequestSeq;
+  els.playlistPlay.disabled = !p.canPlayContext;
+  p.pageOpener = playlistPageControls.includes(document.activeElement) ? document.activeElement : null;
+  playlistPageStatus.textContent = 'Loading playlist items…';
+  if (p.pageOpener) playlistPageStatus.focus({ preventScroll: true });
+  playlistPrev.hidden = !p.history.length;
+  playlistPrev.disabled = true;
+  playlistNext.hidden = playlistRetry.hidden = true;
+  els.playlistItems.setAttribute('aria-busy', 'true');
+  els.playlistItems.replaceChildren();
+  if (!send({ action: 'get-playlist-tracks', playlistId: p.pid, offset, limit: PLAYLIST_PAGE_SIZE, seq: p.seq })) {
+    showPlaylistReadError('Could not reach ShardTune. Try again.');
+  }
+}
+
+playlistNext.addEventListener('click', () => {
+  const p = selectedPlaylist;
+  if (!p || p.loading || p.nextOffset == null) return;
+  p.history.push(p.offset);
+  requestPlaylistPage(p.nextOffset);
+  sheetBody.scrollTop = 0;
+});
+
+playlistPrev.addEventListener('click', () => {
+  const p = selectedPlaylist;
+  if (!p || p.loading || !p.history.length) return;
+  requestPlaylistPage(p.history.pop());
+  sheetBody.scrollTop = 0;
+});
+
+playlistRetry.addEventListener('click', () => {
+  if (selectedPlaylist) requestPlaylistPage(selectedPlaylist.offset);
+});
+
+function restorePlaylistPageFocus(p, preferred = p.pageOpener) {
+  const restore = p.pageOpener && document.activeElement === playlistPageStatus;
+  p.pageOpener = null;
+  if (!restore) return;
+  const target = [preferred, playlistNext, playlistPrev, playlistSource]
+    .find(control => control && !control.hidden && !control.disabled);
+  target?.focus();
+}
+
+function showPlaylistReadError(message, status) {
+  const p = selectedPlaylist;
+  if (!p) return;
+  p.loading = false;
+  if (status === 403 || status === 404) p.canPlayContext = false;
+  els.playlistPlay.disabled = !p.canPlayContext;
+  playlistPageStatus.textContent = '';
+  els.playlistItems.removeAttribute('aria-busy');
+  els.playlistItems.innerHTML = `<p class="empty">${esc(message)}</p>`;
+  playlistPrev.disabled = false;
+  playlistNext.hidden = true;
+  playlistRetry.hidden = false;
+  restorePlaylistPageFocus(p, playlistRetry);
 }
 
 function renderPlaylistTracks(data) {
-  if (activePanel !== 'playlist' || data?.playlistId !== selectedPlaylist?.pid) return;
-  const list = els.playlistItems;
-  const contextUri = data.contextUri || '';
-
-  if (data.error) {
-    list.innerHTML = `<p class="empty">${esc(data.error)}</p>`;
+  const p = selectedPlaylist;
+  if (activePanel !== 'playlist' || !p?.loading || data?.playlistId !== p.pid ||
+      data.offset !== p.offset || data.seq !== p.seq) return;
+  if (data.error) return showPlaylistReadError(data.error, data.status);
+  const view = playlistPageView(data.items, p.offset, p.pid);
+  if (!view) return showPlaylistReadError('Could not read Spotify’s playlist response.');
+  p.loading = false;
+  p.nextOffset = view.nextOffset;
+  p.canPlayContext = view.total === null
+    ? p.canPlayContext || view.count > 0 || view.nextOffset !== null : view.total > 0;
+  playlistNext.hidden = p.nextOffset == null;
+  playlistPrev.disabled = false;
+  els.playlistPlay.disabled = !p.canPlayContext;
+  els.playlistItems.removeAttribute('aria-busy');
+  const start = p.offset + 1, end = p.offset + view.count;
+  playlistPageStatus.textContent = view.count
+    ? `Playlist positions ${start}–${end}${view.total == null ? '' : ' of ' + view.total}` : '';
+  if (!view.rows.length) {
+    const empty = !p.canPlayContext && view.nextOffset === null && !p.offset;
+    els.playlistItems.innerHTML = empty ? '<p class="empty">This playlist is empty.</p>'
+      : '<p class="empty">No playable items on this page.</p>';
+    restorePlaylistPageFocus(p);
     return;
   }
-  if (!data.items) {
-    list.innerHTML = '<p class="empty">Couldn’t load this playlist’s tracks.</p>';
-    return;
-  }
-
-  // The /playlists/{id}/items endpoint renamed the per-entry key track -> item;
-  // read either so this works across the API change.
-  const rows = (data.items.items || [])
-    .map(entry => entry?.item ?? entry?.track)
-    .filter(t => t && t.type !== 'episode' && t.uri);
-
-  if (!rows.length) {
-    list.innerHTML = '<p class="empty">No tracks in this playlist</p>';
-    return;
-  }
-
-  list.innerHTML = rows.slice(0, 50).map((t, i) => {
-    const art = t.album?.images?.[2]?.url || t.album?.images?.[0]?.url || '';
-    const artist = t.artists?.map(a => a.name).join(', ') || '';
-    return `<button type="button" class="row pl-track" data-uri="${esc(t.uri)}">
-      <span class="row-num">${String(i + 1).padStart(2, '0')}</span>
+  els.playlistItems.innerHTML = view.rows.map(({ item, position, episodeUrl }) => {
+    const images = episodeUrl ? item.images : item.album?.images;
+    const art = images?.[2]?.url || images?.[0]?.url;
+    const byline = episodeUrl ? ['Episode', item.show?.name, 'Open in Spotify'].filter(Boolean).join(' · ')
+      : item.artists?.map(a => a.name).join(', ');
+    const contents = `<span class="row-num">${position}</span>
       <span class="row-art">${art ? `<img src="${safeImg(art)}" alt="">` : ''}</span>
-      <span class="row-main">
-        <span class="row-name">${esc(t.name || '')}</span>
-        <span class="row-sub">${esc(artist)}</span>
-      </span>
-      <span class="row-time">${fmt(t.duration_ms || 0)}</span>
-    </button>`;
+      <span class="row-main"><span class="row-name">${esc(item.name || '')}</span>
+        <span class="row-sub">${esc(byline || '')}</span></span>
+      <span class="row-time">${fmt(item.duration_ms || 0)}</span>`;
+    return episodeUrl
+      ? `<a class="row pl-episode" href="${esc(episodeUrl)}" target="_blank" rel="noopener noreferrer">${contents}</a>`
+      : `<button type="button" class="row pl-track" data-position="${position - 1}">${contents}</button>`;
   }).join('');
-
-  list.querySelectorAll('.pl-track[data-uri]').forEach(row => {
-    row.addEventListener('click', () => {
-      const uri = row.dataset.uri;
-      if (!uri) return;
-      // Play within the playlist context so "up next" follows the playlist,
-      // falling back to the single track if we somehow lack the context URI.
-      if (contextUri) {
-        send({ action: 'play', contextUri, offset: { uri }, deviceId: lastDeviceId });
-      } else {
-        send({ action: 'play', uris: [uri], deviceId: lastDeviceId });
-      }
-      setPlaying(true);
-      startProgressTimer();
-      closeSheet();
-    });
-  });
+  restorePlaylistPageFocus(p);
 }
 
 // --- Transport Controls ---
@@ -1391,12 +1559,21 @@ function handleMessage(msg) {
       if (!authenticated) return;
       renderPlaylistTracks(msg.data);
       break;
+    case 'artist-releases':
+      if (authenticated && activePanel === 'artist-releases') artistBrowser.receive(msg);
+      break;
     case 'update-info':
       showUpdateStatus(msg.data);
       break;
     case 'search-results':
       if (!authenticated) return;
-      if (activePanel === 'search' && msg.seq === searchSeq) renderSearchResults(msg.data, msg.error);
+      if (activePanel !== 'search' || msg.seq !== searchSeq) return;
+      if (podcastMode) {
+        podcastResults.innerHTML = msg.error
+          ? `<p class="empty">${esc(msg.error)}</p>` : podcastResultsHTML(msg.data);
+      } else {
+        renderSearchResults(msg.data, msg.error);
+      }
       break;
     case 'queue-added':
       if (!authenticated) return;

@@ -1,4 +1,5 @@
 import * as spotify from './utils/spotify.js';
+import { playlistErrorMessage } from './utils/playlist-link.js';
 import * as analytics from './utils/analytics.js';
 import * as storage from './utils/storage.js';
 import * as notifs from './utils/notifications.js';
@@ -40,7 +41,7 @@ const authErrorReady = getRuntimeSession('authError').then(value => {
 const SESSION_ACTIONS = new Set([
   'play', 'pause', 'next', 'previous', 'seek', 'volume', 'shuffle', 'repeat', 'transfer',
   'get-devices', 'get-queue', 'get-profile', 'get-history',
-  'check-saved', 'toggle-save', 'get-playlists', 'play-playlist', 'get-top-items',
+  'get-artist-releases', 'check-saved', 'toggle-save', 'get-playlists', 'play-playlist', 'get-top-items',
   'get-playlist-tracks', 'add-to-queue', 'search', 'get-liked-songs', 'get-analytics', 'get-music-memory', 'get-sleep'
 ]);
 let sessionRevision = 0;
@@ -740,12 +741,18 @@ async function handlePortMessage(msg, port) {
         break;
       }
       case 'get-playlist-tracks': {
-        const items = await spotify.getPlaylistItems(msg.playlistId, msg.limit);
+        const items = await spotify.getPlaylistItems(msg.playlistId, msg.limit, msg.offset, requestSession);
         if (!(await sessionCurrent())) return;
         port.postMessage({
           type: 'playlist-tracks',
-          data: { playlistId: msg.playlistId, contextUri: msg.contextUri, items }
+          data: { playlistId: msg.playlistId, offset: msg.offset, seq: msg.seq, items }
         });
+        break;
+      }
+      case 'get-artist-releases': {
+        const data = await spotify.getArtistReleases(msg.artistId, msg.offset, requestSession);
+        if (!(await sessionCurrent())) return;
+        port.postMessage({ type: 'artist-releases', artistId: msg.artistId, offset: msg.offset, seq: msg.seq, data });
         break;
       }
       case 'get-update-info': {
@@ -766,7 +773,7 @@ async function handlePortMessage(msg, port) {
         break;
       }
       case 'search': {
-        const results = await spotify.search(msg.query, msg.types, msg.limit);
+        const results = await spotify.search(msg.query, msg.types, msg.limit, requestSession);
         if (!(await sessionCurrent())) return;
         port.postMessage({ type: 'search-results', data: results, seq: msg.seq });
         break;
@@ -806,12 +813,14 @@ async function handlePortMessage(msg, port) {
 
     let message;
     if (msg.action === 'get-playlist-tracks') {
-      const error = err.status === 403 ? 'Spotify denied access to this playlist.'
-        : err.status === 404 ? 'Playlist not found or not available in the API. Spotify editorial playlists are not supported.'
-        : err.message;
-      message = { type: 'playlist-tracks', data: { playlistId: msg.playlistId, contextUri: msg.contextUri, error } };
+      message = { type: 'playlist-tracks', data: {
+        playlistId: msg.playlistId, offset: msg.offset, seq: msg.seq, status: err.status, error: playlistErrorMessage(err)
+      } };
     } else if (msg.action === 'search') {
       message = { type: 'search-results', seq: msg.seq, error: err.message };
+    } else if (msg.action === 'get-artist-releases') {
+      message = { type: 'artist-releases', artistId: msg.artistId, offset: msg.offset, seq: msg.seq,
+        error: err.status === 404 ? 'This artist is no longer available on Spotify.' : err.message };
     } else if (msg.action === 'get-liked-songs' || msg.action === 'get-devices') {
       message = { type: msg.action === 'get-liked-songs' ? 'liked-songs' : 'devices', data: { error: err.message } };
     } else {

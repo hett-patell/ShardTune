@@ -1,4 +1,6 @@
+import { artistReleasePage, artistReleasesPath } from './artist-releases.js';
 import * as storage from './storage.js';
+import { playlistItemsPath } from './playlist-link.js';
 
 const SCOPES = [
   'user-read-playback-state',     // player state, devices, queue
@@ -426,7 +428,8 @@ async function apiFetch(endpoint, options = {}, expectedSession) {
   if (!sessionId) throw reauthorize();
   // Bucket membership is not published. A quota error blocks the affected
   // operation across item IDs and pages, without disabling unrelated features.
-  const path = endpoint.split('?', 1)[0].replace(/^\/playlists\/[^/]+\/items$/, '/playlists/{id}/items');
+  const path = endpoint.split('?', 1)[0].replace(/^\/playlists\/[^/]+\/items$/, '/playlists/{id}/items')
+    .replace(/^\/artists\/[^/]+\/albums$/, '/artists/{id}/albums');
   const key = `${options.method ?? 'GET'} ${path}`;
   await checkCooldown(key, 'api');
 
@@ -576,6 +579,12 @@ export async function removeTrack(id) {
   return apiFetch(`/me/library?uris=${uris}`, { method: 'DELETE' });
 }
 
+export async function getArtistReleases(artistId, offset = 0, sessionId) {
+  const path = artistReleasesPath(artistId, offset);
+  const page = await apiFetch(path, undefined, sessionId);
+  return artistReleasePage(page, artistId, offset);
+}
+
 const TRACK_BATCH_LIMIT = 100;
 
 function getTrackBatch(ids, sessionId) {
@@ -599,8 +608,8 @@ export async function getUserPlaylists(limit = 50) {
   return apiFetch(`/me/playlists?limit=${limit}`);
 }
 
-export async function getPlaylistItems(playlistId, limit = 100) {
-  return apiFetch(`/playlists/${encodeURIComponent(playlistId)}/items?limit=${encodeURIComponent(limit)}`);
+export async function getPlaylistItems(playlistId, limit = 100, offset = 0, sessionId) {
+  return apiFetch(playlistItemsPath(playlistId, limit, offset), undefined, sessionId);
 }
 
 // Queue
@@ -613,14 +622,14 @@ export async function addToQueue(uri, deviceId) {
 
 // Search
 
-export async function search(query, types = ['track', 'artist'], limit = 10) {
+export async function search(query, types = ['track', 'artist'], limit = 10, sessionId) {
   const params = new URLSearchParams({
     q: query,
     type: types.join(','),
     limit: String(limit),
     best_match: 'true'
   });
-  return apiFetch(`/search?${params}`);
+  return apiFetch(`/search?${params}`, undefined, sessionId);
 }
 
 // Library

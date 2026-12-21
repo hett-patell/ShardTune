@@ -39,10 +39,12 @@ Full player controls right from the popup — no need to tab over to Spotify.
 - **Volume Control** — with graceful handling for devices that don't support it
 - **Queue Management** — view and play upcoming tracks, auto-refreshes on track change
 - **Search** — find and play tracks or artists directly from the popup. Best Match appears only when Spotify returns one.
-- **Add to Queue** — queue any search result with one click
+- **Podcasts** — switch Search to Podcasts to find shows and episodes, see Spotify’s optional Best Match, and open results in Spotify.
+- **Add to Queue** — queue a track from Music search with one click
 - **Like/Save** — save tracks to your library instantly
-- **Playlists** — browse tracks in playlists you own or collaborate on. Play a listed track in context or play the whole playlist where Spotify permits it.
+- **Playlists** — choose one from your library or paste an `open.spotify.com/playlist/…` link or `spotify:playlist:…` URI. Browse tracks and episodes up to 20 items at a time, or continue in Spotify. [Spotify Personal](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026) allows reading accessible user-owned playlists without owning or collaborating on them. Private or Spotify editorial playlists can still be unavailable. Tracks play at their selected position in the playlist; episodes link to Spotify. Browsing never starts playback.
 - **Device Switching** — move playback between Spotify Connect devices
+- **Artist releases** — select **Browse** beside an artist in Search to preview up to two pages of their albums, singles, appearances and compilations. Open any release or the full artist discography on Spotify. Clicking the artist name still plays the artist.
 - **Copy Track Link** — one-click copy to clipboard
 - **Sleep Timer** — 15/30/45/60 min presets or custom duration (up to 8 hours), with live countdown badge
 - **Session Stats** — minutes listened, skips, unique artists, day streak
@@ -155,6 +157,12 @@ ShardTune stores its listening analytics locally and calls only Spotify’s docu
 | **Dependencies** | Zero |
 | **Build step** | None |
 | **Storage** | chrome.storage.local |
+
+---
+
+## Tests
+
+Run `bun test` for local unit and service-worker checks. To exercise the actual popup HTML and JavaScript with mock Spotify data, install Playwright and run `CHROMIUM=/path/to/chromium python tests/catalog_smoke.py`. These checks do not use your Spotify account.
 
 ---
 

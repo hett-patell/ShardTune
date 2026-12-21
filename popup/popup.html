@@ -115,19 +115,51 @@
       <section data-panel="search" hidden>
         <label class="eyebrow" for="search-input">Search Spotify</label>
         <input id="search-input" class="wide-input" type="search" placeholder="Track or artist" autocomplete="off" spellcheck="false">
-        <div id="search-results" class="rows" aria-live="polite"></div>
+        <div class="search-tabs" role="tablist" aria-label="Search category">
+          <button id="search-music-tab" class="pill" type="button" role="tab" aria-selected="true" aria-controls="music-search-results">Music</button>
+          <button id="search-podcasts-tab" class="pill" type="button" role="tab" aria-selected="false" aria-controls="podcast-search-results" tabindex="-1">Podcasts</button>
+        </div>
+        <div id="search-results" class="rows">
+          <div id="music-search-results" role="tabpanel" aria-labelledby="search-music-tab" aria-live="polite" tabindex="0"></div>
+          <div id="podcast-search-results" role="tabpanel" aria-labelledby="search-podcasts-tab" aria-live="polite" tabindex="0" hidden></div>
+          <a id="podcast-source" class="source catalog-source" href="https://open.spotify.com/" aria-label="Open Spotify" target="_blank" rel="noopener noreferrer" hidden><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
+        </div>
       </section>
       <section data-panel="devices" hidden>
         <p class="hint">Select where Spotify plays. Open Spotify on a device to make it available.</p>
         <div id="device-dropdown" class="rows" aria-live="polite"></div>
       </section>
       <section data-panel="playlists" hidden>
-        <p class="hint">Choose a playlist to browse or play.</p>
+        <form id="playlist-link-form">
+          <label class="eyebrow" for="playlist-link-input">Open a playlist link</label>
+          <div class="input-row">
+            <input id="playlist-link-input" type="text" inputmode="url" maxlength="2048" placeholder="Spotify playlist link or URI" aria-describedby="playlist-link-help playlist-link-error" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <button id="playlist-link-open" class="pill" type="submit">Browse</button>
+          </div>
+          <p id="playlist-link-error" class="hint" role="status"></p>
+          <p id="playlist-link-help" class="hint">Browse a shared playlist you can access, or choose one from your library below.</p>
+        </form>
         <div id="playlists-list" class="rows" aria-live="polite"><p class="empty">Waiting for playlists…</p></div>
       </section>
       <section data-panel="playlist" hidden>
-        <div class="panel-actions"><button id="playlist-play" class="pill primary" type="button"><svg class="icon" aria-hidden="true"><use href="ui.svg#play"></use></svg> Play all</button></div>
+        <div class="panel-actions">
+          <button id="playlist-play" class="pill primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="ui.svg#play"></use></svg> Play all</button>
+          <div id="playlist-pages" class="panel-actions" role="group" aria-label="Playlist pages">
+            <button id="playlist-prev" class="pill" type="button" hidden>Previous page</button>
+            <button id="playlist-next" class="pill" type="button" hidden>Next page</button>
+            <button id="playlist-retry" class="pill" type="button" hidden>Try again</button>
+          </div>
+        </div>
+        <p id="playlist-page-status" class="hint" role="status" tabindex="-1"></p>
         <div id="playlist-items" class="rows" aria-live="polite"></div>
+        <a id="playlist-source" class="source catalog-source" aria-label="Open this playlist in Spotify" target="_blank" rel="noopener noreferrer"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
+      </section>
+      <section data-panel="artist-releases" hidden>
+        <a id="artist-releases-link" class="source" target="_blank" rel="noopener noreferrer" aria-label="View this artist on Spotify"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
+        <p id="artist-releases-status" class="hint" role="status"></p>
+        <div id="artist-releases-list" class="rows"></div>
+        <button id="artist-releases-more" class="pill" type="button" hidden>Load more</button>
+        <a id="artist-releases-continue" class="pill" target="_blank" rel="noopener noreferrer" hidden>View artist on Spotify</a>
       </section>
       <section data-panel="sleep" hidden>
         <p class="hint">Pause Spotify after a set time, even when you close this popup.</p>
