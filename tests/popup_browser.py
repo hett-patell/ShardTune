@@ -32,7 +32,12 @@ FIXTURE = """(() => {
       disconnect() { this.onDisconnect.fire(); } }; window.ports.push(p); return p;
   }};
   c.storage = {local: {
-    get(keys,cb) { const x=Object.fromEntries([keys].flat().filter(k=>k in values).map(k=>[k,values[k]])); cb?.(x); return Promise.resolve(x); },
+    get(keys,cb) {
+      const x=Object.fromEntries([keys].flat().filter(k=>k in values).map(k=>[k,values[k]]));
+      if (keys==='theme' && cb && sessionStorage.getItem('shardtune-test-delay-read')) window.finishThemeRead=()=>cb(x);
+      else cb?.(x);
+      return Promise.resolve(x);
+    },
     set(v, cb) { Object.assign(values,v); localStorage.setItem('shardtune-test-storage', JSON.stringify(values)); cb?.(); return Promise.resolve(); }
   }};
   c.commands = {getAll(cb) { cb?.([]); return Promise.resolve([]); }};
@@ -420,6 +425,24 @@ class Popup(unittest.TestCase):
             expected = value if value in THEMES else "default"
             self.assertEqual(self.page.locator("html").get_attribute("data-theme"), expected)
             self.assertEqual(self.page.locator(".themes [aria-pressed=true]").get_attribute("data-theme-value"), expected)
+
+        # A quick keyboard selection wins over an older, slow startup read.
+        self.page.evaluate("""async () => {
+            await chrome.storage.local.set({theme:'record-sleeve'});
+            sessionStorage.setItem('shardtune-test-delay-read','1');
+        }""")
+        self.page.reload()
+        self.wait_until("typeof window.finishThemeRead === 'function'")
+        self.connect()
+        self.page.locator("#settings-btn").click()
+        self.page.get_by_role("button",name="Night Drive",exact=True).press("Enter")
+        self.page.evaluate("window.finishThemeRead()")
+        self.assertEqual(self.page.locator("html").get_attribute("data-theme"), "night-drive")
+        self.assertEqual(self.page.locator(".themes [aria-pressed=true]").get_attribute("data-theme-value"), "night-drive")
+        self.page.evaluate("sessionStorage.removeItem('shardtune-test-delay-read')")
+        self.page.reload()
+        self.wait_until("window.ports.length > 0")
+        self.assertEqual(self.page.locator("html").get_attribute("data-theme"), "night-drive")
 
     def test_home_preview_all_controls_fit_and_no_page_errors(self):
         self.connect()

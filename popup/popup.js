@@ -251,8 +251,13 @@ function applyTheme(value) {
   document.documentElement.dataset.theme = theme;
   for (const button of themeButtons) button.setAttribute('aria-pressed', String(button.dataset.themeValue === theme));
 }
-chrome.storage.local.get('theme', prefs => applyTheme(prefs?.theme));
+let themePicked = false;
+chrome.storage.local.get('theme', prefs => {
+  // The startup snapshot can arrive after the user has already picked a theme.
+  if (!themePicked) applyTheme(prefs?.theme);
+});
 for (const button of themeButtons) button.addEventListener('click', () => {
+  themePicked = true;
   applyTheme(button.dataset.themeValue);
   chrome.storage.local.set({theme:button.dataset.themeValue});
 });
