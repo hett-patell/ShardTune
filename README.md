@@ -41,7 +41,7 @@ Full player controls right from the popup — no need to tab over to Spotify.
 - **Search** — find and play tracks or artists directly from the popup. Best Match appears only when Spotify returns one.
 - **Add to Queue** — queue any search result with one click
 - **Like/Save** — save tracks to your library instantly
-- **Playlists** — browse tracks in playlists you own or collaborate on. Play a listed track in context or play the whole playlist where Spotify permits it.
+- **Playlists** — choose one from your library or paste an `open.spotify.com/playlist/…` link or `spotify:playlist:…` URI. Browse tracks and episodes 50 items at a time. [Spotify Personal](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026) allows reading accessible user-owned playlists without owning or collaborating on them. Private or Spotify editorial playlists can still be unavailable. Tracks play in playlist context; episodes link to Spotify. Browsing never starts playback.
 - **Device Switching** — move playback between Spotify Connect devices
 - **Artist releases** — select **Browse** beside an artist in Search to see their albums, singles, appearances and compilations. Select **Load more** for the next page, or open a release on Spotify. Clicking the artist name still plays the artist.
 - **Copy Track Link** — one-click copy to clipboard

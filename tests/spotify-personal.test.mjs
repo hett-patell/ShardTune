@@ -109,18 +109,19 @@ test('podcast results use one show-and-episode catalog GET with Best Match, with
 test('quota blocks the operation across playlist IDs and worker restarts, not unrelated reads', async () => {
   const spotify = await client();
   const requests = [];
+  const followed = '3cEYpjA9oz9GiPac4AsH4n', other = '37i9dQZF1DXcBWIGoYBM5M';
   globalThis.fetch = async url => {
     const { pathname } = new URL(url);
     requests.push(pathname);
-    return pathname.includes('/followed/') ? waitResponse(1800, 'QUOTA_EXCEEDED') : Response.json({ items: [] });
+    return pathname.includes('/' + followed + '/') ? waitResponse(1800, 'QUOTA_EXCEEDED') : Response.json({ items: [] });
   };
-  await expect(spotify.getPlaylistItems('followed')).rejects.toMatchObject({ status: 429, code: 'QUOTA_EXCEEDED', retryAt: now + 1_800_000 });
+  await expect(spotify.getPlaylistItems(followed)).rejects.toMatchObject({ status: 429, code: 'QUOTA_EXCEEDED', retryAt: now + 1_800_000 });
   const restarted = await client();
-  await expect(restarted.getPlaylistItems('other')).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+  await expect(restarted.getPlaylistItems(other)).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
   expect(await restarted.getUserPlaylists()).toEqual({ items: [] });
   now += 1_800_000;
-  expect(await restarted.getPlaylistItems('other')).toEqual({ items: [] });
-  expect(requests).toEqual(['/v1/playlists/followed/items', '/v1/me/playlists', '/v1/playlists/other/items']);
+  expect(await restarted.getPlaylistItems(other)).toEqual({ items: [] });
+  expect(requests).toEqual(['/v1/playlists/' + followed + '/items', '/v1/me/playlists', '/v1/playlists/' + other + '/items']);
 });
 
 test('burst rate limit blocks other API calls until Retry-After, without replaying the failed write', async () => {
@@ -687,3 +688,46 @@ for (const [status, expectedAttempts] of [[403, 1], [503, 3]]) {
     }
   });
 }
+
+test('a shared playlist reads one authenticated items page without ownership checks or playback writes', async () => {
+  const id = '3cEYpjA9oz9GiPac4AsH4n', offset = 50, limit = 50;
+  const items = { offset, limit, next: null, items: [], total: 50 };
+  // Keep unrelated periodic playback reads out of this worker-port fixture.
+  stored.playbackHold = { type: 'playback-blocked' };
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    expect(new URL(url).origin).toBe('https://api.spotify.com');
+    expect(new URL(url).pathname).toBe('/v1/playlists/' + id + '/items');
+    expect(new URL(url).searchParams.get('additional_types')).toBe('track,episode');
+    expect(new URL(url).searchParams.get('offset')).toBe('50');
+    expect(new URL(url).searchParams.get('limit')).toBe('50');
+    expect(options.method || 'GET').toBe('GET');
+    expect(options.headers.Authorization).toBe('Bearer fixture-access');
+    calls.push(url);
+    if (calls.length === 1) return Response.json(items);
+    if (calls.length === 2) return new Response(null, { status: 403 });
+    if (calls.length === 3) return new Response(null, { status: 404 });
+    return waitResponse(125, 'QUOTA_EXCEEDED');
+  };
+  const port = (await worker()).connect();
+  try {
+    await port.wait('auth-success');
+    const open = async (seq, playlistId = id) => {
+      await port.send({ action: 'get-playlist-tracks', seq, playlistId, offset, limit });
+      const response = port.messages.filter(m => m.type === 'playlist-tracks').at(-1)?.data;
+      expect(response).toMatchObject({ seq, offset, playlistId });
+      return response;
+    };
+    expect((await open(1, 'https://example.invalid/anything')).error).toMatch(/invalid.*ID/i);
+    expect(calls).toHaveLength(0);
+    expect((await open(2)).items).toEqual(items);
+    expect((await open(3)).error).toMatch(/access.*playlist/i);
+    expect((await open(4)).error).toMatch(/not found|unavailable/i);
+    expect((await open(5)).error).toMatch(/quota.*3 min/i);
+    expect((await open(6)).error).toMatch(/quota.*3 min/i);
+    expect(calls).toHaveLength(4);
+  } finally {
+    await port.send({ action: 'logout' });
+    port.disconnect();
+  }
+});

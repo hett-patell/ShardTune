@@ -133,6 +133,11 @@ dialog:has([data-panel="artist-releases"]:not([hidden])) #sheet-title {min-width
 #artist-releases-list section {margin-block-end:14px}
 :root[data-theme="record-sleeve"] #artist-releases-link .on-dark {display:none}
 :root[data-theme="record-sleeve"] #artist-releases-link .on-light {display:block}
+#playlist-link-help,#playlist-page-status:not(:empty) {margin-top:8px}
+#playlist-link-error:not(:empty) {margin-top:6px;color:var(--warn)}
+#playlist-items + .panel-actions {margin-top:8px}
+.pl-episode {text-decoration:none}
+.pl-episode:hover {background:var(--wash)}
 .sheet-body .wide-input {width:100%;margin:3px 0 5px}
 .setting + .setting {border-top:1px solid var(--line);margin-top:19px;padding-top:15px}
 .setting h3 {font-size:15px;margin-bottom:9px}

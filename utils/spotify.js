@@ -1,5 +1,6 @@
 import { artistReleasePage, artistReleasesPath } from './artist-releases.js';
 import * as storage from './storage.js';
+import { playlistItemsPath } from './playlist-link.js';
 
 const SCOPES = [
   'user-read-playback-state',     // player state, devices, queue
@@ -607,8 +608,8 @@ export async function getUserPlaylists(limit = 50) {
   return apiFetch(`/me/playlists?limit=${limit}`);
 }
 
-export async function getPlaylistItems(playlistId, limit = 100) {
-  return apiFetch(`/playlists/${encodeURIComponent(playlistId)}/items?limit=${encodeURIComponent(limit)}`);
+export async function getPlaylistItems(playlistId, limit = 100, offset = 0, sessionId) {
+  return apiFetch(playlistItemsPath(playlistId, limit, offset), undefined, sessionId);
 }
 
 // Queue
