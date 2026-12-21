@@ -57,6 +57,43 @@ test('podcast links are constructed from typed IDs, not remote URLs or markup', 
   expect(html).not.toContain('mismatched');
 });
 
+test('episode results show Spotify’s podcast name and only mark explicitly labeled content', async () => {
+  const otherEpisodeId = '2up3OPMp9Tb4dAKM2erWXQ';
+  const html = await render({ episodes: { items: [
+    { ...episode, show: { name: '  Field Notes <Live>  ' }, explicit: true },
+    { type: 'episode', id: otherEpisodeId, name: 'Another Pilot', explicit: false },
+  ] } });
+  const episodeRow = html.match(/<a[^>]*aria-label="Open in Spotify: The Pilot[^"]*"[^>]*>[\s\S]*?<\/a>/)?.[0];
+  expect(episodeRow).toContain('Field Notes &lt;Live&gt;');
+  expect(episodeRow).not.toContain('Field Notes <Live>');
+  expect(episodeRow).toMatch(/aria-label="[^"]*Field Notes &lt;Live&gt;[^"]*explicit[^"]*"/);
+  expect(episodeRow).toContain('class="podcast-explicit"');
+  expect(html.match(/class="podcast-explicit"/g)).toHaveLength(1);
+  expect(html).not.toContain('Unknown show');
+});
+
+test('a duplicate episode can supply missing show information for the Best Match row', async () => {
+  const html = await render({
+    best_match: { items: [episode] },
+    episodes: { items: [{ ...episode, show: { name: 'Field Notes' } }] },
+  });
+  expect(html).toContain('Best match');
+  expect(html).toContain('Field Notes');
+  expect(html.split('href="https://open.spotify.com/episode/' + episodeId + '"')).toHaveLength(2);
+});
+
+test('podcast browsing shows no more than twenty unique results at once', async () => {
+  const items = Array.from({ length: 25 }, (_, index) => ({
+    type: 'episode', id: String(index).padStart(22, '0'), name: 'Episode ' + index,
+  }));
+  const html = await render({
+    best_match: { items: [episode] }, shows: { items: [show] }, episodes: { items },
+  });
+  expect(html).toContain('Best match');
+  expect(html).toContain('Field Notes');
+  expect(html.match(/class="row podcast-open"/g)).toHaveLength(20);
+});
+
 test('empty, partial and unexpected catalog responses do not masquerade as podcast results', async () => {
   const emptyText = 'No shows or episodes found';
   expect(await render({})).toContain(emptyText);
