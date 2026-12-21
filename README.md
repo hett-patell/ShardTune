@@ -63,7 +63,7 @@ A full-page dashboard that breaks down your listening habits. All data is comput
 - **Session Vibe** — mood and energy analysis for your current session
 - **Taste Profile** — an energy estimate from track length and explicit tags, plus variety metrics from your top tracks
 - **Library Stats** — liked songs count, unique artists, recent additions
-- **Top Artists & Tracks** — your most-played music, ranked over the last 4 weeks, 6 months, or all time
+- **Top Artists & Tracks** — Spotify’s rankings across short, medium, and long listening ranges
 - **Listening Log** — chronological history of recently played tracks
 - **Album Mosaic** — visual grid of your recent albums
 - **Share Card** — export your stats as a shareable PNG
@@ -71,7 +71,7 @@ A full-page dashboard that breaks down your listening habits. All data is comput
 
 ### Smart Notifications
 
-- **Liked Song Alerts** — notifies you when a saved track comes on during shuffle
+- **Liked Song Alerts** — notifies you when a saved track starts playing
 - **Focus Reminders** — gentle nudge after extended listening sessions
 - **Fully Configurable** — toggle each notification type independently in Settings
 
@@ -107,14 +107,12 @@ ShardTune uses Spotify’s **Personal API** with a **bring-your-own Client ID** 
 
 ### 2. Install the Extension
 
-```bash
-git clone https://github.com/hett-patell/ShardTune.git
-```
+1. Download and extract `shardtune-2.0.0.zip` from the [v2.0.0 release](https://github.com/hett-patell/ShardTune/releases/tag/v2.0.0), or clone this repository.
+2. Open `chrome://extensions` (or `brave://extensions`).
+3. Enable **Developer mode** and click **Load unpacked**.
+4. Select the folder containing `manifest.json`, then pin ShardTune to your toolbar.
 
-1. Open `chrome://extensions` (or `brave://extensions`)
-2. Enable **Developer mode** (top right)
-3. Click **Load unpacked** and select the `ShardTune` folder
-4. Pin the extension to your toolbar
+**Upgrading an unpacked install?** Extract the ZIP into the existing extension folder and click **Reload** on its entry. Loading a different folder as a new extension starts with separate settings.
 
 ### 3. Connect Spotify
 
