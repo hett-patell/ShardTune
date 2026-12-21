@@ -115,7 +115,14 @@
       <section data-panel="search" hidden>
         <label class="eyebrow" for="search-input">Search Spotify</label>
         <input id="search-input" class="wide-input" type="search" placeholder="Track or artist" autocomplete="off" spellcheck="false">
-        <div id="search-results" class="rows" aria-live="polite"></div>
+        <div class="search-tabs" role="tablist" aria-label="Search category">
+          <button id="search-music-tab" class="pill" type="button" role="tab" aria-selected="true" aria-controls="music-search-results">Music</button>
+          <button id="search-podcasts-tab" class="pill" type="button" role="tab" aria-selected="false" aria-controls="podcast-search-results" tabindex="-1">Podcasts</button>
+        </div>
+        <div id="search-results" class="rows">
+          <div id="music-search-results" role="tabpanel" aria-labelledby="search-music-tab" aria-live="polite" tabindex="0"></div>
+          <div id="podcast-search-results" role="tabpanel" aria-labelledby="search-podcasts-tab" aria-live="polite" tabindex="0" hidden></div>
+        </div>
       </section>
       <section data-panel="devices" hidden>
         <p class="hint">Select where Spotify plays. Open Spotify on a device to make it available.</p>

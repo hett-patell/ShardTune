@@ -87,6 +87,25 @@ test('search opts into Best Match alongside normal results', async () => {
   expect(result.tracks.items).toEqual([track]);
 });
 
+test('podcast results use one show-and-episode catalog GET with Best Match, without enrichment', async () => {
+  const spotify = await client();
+  const { podcastResultsHTML } = await import('../popup/podcast-search.js');
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push([new URL(url), options.method || 'GET']);
+    return Response.json({ shows: { items: [{ type: 'show', id: 'fixture', name: 'Field Notes' }] },
+      episodes: { items: [{ type: 'episode', id: 'episode', name: 'The Pilot' }] } });
+  };
+  const html = podcastResultsHTML(await spotify.search('Deep & quiet', ['show', 'episode'], 8));
+  expect(calls.length).toBe(1);
+  const [[url, method]] = calls;
+  expect(method).toBe('GET');
+  expect(url.origin + url.pathname).toBe('https://api.spotify.com/v1/search');
+  expect(Object.fromEntries(url.searchParams)).toEqual({ q: 'Deep & quiet', type: 'show,episode', limit: '8', best_match: 'true' });
+  expect(html).toContain('Field Notes');
+  expect(html).toContain('The Pilot');
+});
+
 test('quota blocks the operation across playlist IDs and worker restarts, not unrelated reads', async () => {
   const spotify = await client();
   const requests = [];

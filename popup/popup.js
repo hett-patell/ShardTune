@@ -1,6 +1,7 @@
 import { esc, safeImg, fmt } from '../utils/dom.js';
 import { initTheme } from '../utils/theme.js';
 import { artistBrowseAction, bindArtistBrowser } from './artist-releases.js';
+import { podcastResultsHTML } from './podcast-search.js';
 
 initTheme();
 
@@ -28,6 +29,7 @@ function handleDisconnect(connection) {
   port = null;
   if (activePanel === 'artist-releases') closeSheet();
   sessionReady = false;
+  if (activePanel === 'search') searchDisconnected();
   resetPlayerDataRequests();
   resetControls();
   setSleepExpiry(null);
@@ -431,19 +433,47 @@ function showUpdateStatus(updateInfo) {
 // --- Search ---
 
 const searchInput = $('search-input');
-const searchResults = $('search-results');
+const searchResults = $('music-search-results');
+const podcastResults = $('podcast-search-results');
+const searchTabs = [$('search-music-tab'), $('search-podcasts-tab')];
 let searchTimeout = null;
 let searchSeq = 0;
+let podcastMode = false;
+
+function currentSearchResults() {
+  return podcastMode ? podcastResults : searchResults;
+}
+
+function selectSearchMode(podcasts) {
+  podcastMode = podcasts;
+  searchResults.hidden = podcasts;
+  podcastResults.hidden = !podcasts;
+  searchInput.placeholder = podcasts ? 'Show or episode' : 'Track or artist';
+  searchTabs.forEach((tab, index) => {
+    const selected = podcasts === (index === 1);
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  });
+}
 
 function searchHint() {
-  searchResults.innerHTML = '<p class="empty">Enter at least two characters to find a track or artist.</p>';
+  const what = podcastMode ? 'a show or episode' : 'a track or artist';
+  currentSearchResults().innerHTML = `<p class="empty">Enter at least two characters to find ${what}.</p>`;
 }
 
 function resetSearch() {
   clearTimeout(searchTimeout);
   searchSeq++;
+  selectSearchMode(false);
   searchInput.value = '';
+  podcastResults.textContent = '';
   searchHint();
+}
+
+function searchDisconnected() {
+  clearTimeout(searchTimeout);
+  searchSeq++;
+  currentSearchResults().innerHTML = '<p class="empty">Connection lost. Once reconnected, edit your search to try again.</p>';
 }
 
 $('search-btn').addEventListener('click', e => {
@@ -451,7 +481,7 @@ $('search-btn').addEventListener('click', e => {
   openSheet('search', 'Search', e.currentTarget, searchInput);
 });
 
-searchInput.addEventListener('input', () => {
+function searchCatalog() {
   clearTimeout(searchTimeout);
   const seq = ++searchSeq;
   const query = searchInput.value.trim();
@@ -459,10 +489,38 @@ searchInput.addEventListener('input', () => {
     searchHint();
     return;
   }
-  searchResults.innerHTML = '<p class="empty">Searching…</p>';
+  if (!sessionReady) {
+    searchDisconnected();
+    return;
+  }
+  currentSearchResults().innerHTML = '<p class="empty">Searching…</p>';
+  const types = podcastMode ? ['show', 'episode'] : ['track', 'artist'];
   searchTimeout = setTimeout(() => {
-    send({ action: 'search', query, types: ['track', 'artist'], limit: 8, seq });
+    if (activePanel !== 'search' || seq !== searchSeq) return;
+    if (!send({ action: 'search', query, types, limit: 8, seq })) searchDisconnected();
   }, 300);
+}
+
+searchInput.addEventListener('input', searchCatalog);
+searchTabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => {
+    if (podcastMode === (index === 1)) return;
+    selectSearchMode(index === 1);
+    searchCatalog();
+  });
+  tab.addEventListener('keydown', event => {
+    let next;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight': next = 1 - index; break;
+      case 'Home': next = 0; break;
+      case 'End': next = 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    searchTabs[next].focus();
+    searchTabs[next].click();
+  });
 });
 
 function renderSearchRow(item, type) {
@@ -1423,7 +1481,13 @@ function handleMessage(msg) {
       break;
     case 'search-results':
       if (!authenticated) return;
-      if (activePanel === 'search' && msg.seq === searchSeq) renderSearchResults(msg.data, msg.error);
+      if (activePanel !== 'search' || msg.seq !== searchSeq) return;
+      if (podcastMode) {
+        podcastResults.innerHTML = msg.error
+          ? `<p class="empty">${esc(msg.error)}</p>` : podcastResultsHTML(msg.data);
+      } else {
+        renderSearchResults(msg.data, msg.error);
+      }
       break;
     case 'queue-added':
       if (!authenticated) return;

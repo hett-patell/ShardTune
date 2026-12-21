@@ -98,6 +98,12 @@ button.row {width:100%;text-align:left;border-radius:var(--radius) var(--radius)
 .row-art img {display:block;width:100%;height:100%;object-fit:cover}
 .search-result-item .row-main {display:flex;align-items:center;gap:10px;padding:3px 0;text-align:left}
 .search-result-item .row-main > span:last-child {min-width:0}
+.search-tabs {display:flex;gap:6px;margin:5px 0 12px}
+.search-tabs [aria-selected="true"] {border-color:var(--accent);background:var(--wash);color:var(--accent)}
+#podcast-search-results section + section {margin-top:15px}
+.podcast-open {text-decoration:none;border-radius:var(--radius)}
+.podcast-open:hover {background:var(--wash)}
+.podcast-link-label {flex:none;color:var(--muted);font-size:11px;text-decoration:underline}
 .device-option.active .row-name {color:var(--accent)}
 .empty,.hint {font-size:12px;line-height:1.5;color:var(--muted)}
 .empty {padding:13px 0}
