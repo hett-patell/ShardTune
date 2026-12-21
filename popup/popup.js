@@ -4,27 +4,16 @@ import { initTheme } from '../utils/theme.js';
 initTheme();
 
 let port = null;
-let portAlive = false;
-let shouldReconnect = true;
 let reconnectDelay = 1000;
 const MAX_RECONNECT_DELAY = 30000;
 
 function connectPort() {
-  if (!shouldReconnect) return;
-  port = chrome.runtime.connect({ name: 'popup' });
-  portAlive = true;
+  const connection = chrome.runtime.connect({ name: 'popup' });
+  port = connection;
 
-  port.onDisconnect.addListener(() => {
-    portAlive = false;
-    pendingControls.clear();
-    resetClearDataButton();
-    if (shouldReconnect) {
-      setTimeout(connectPort, reconnectDelay);
-      reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY);
-    }
-  });
-
-  port.onMessage.addListener(msg => {
+  connection.onDisconnect.addListener(() => handleDisconnect(connection));
+  connection.onMessage.addListener(msg => {
+    if (port !== connection) return;
     // A delivered message means the connection is healthy — reset the backoff
     // here, NOT on connect (which fires even when the worker is unreachable).
     reconnectDelay = 1000;
@@ -33,22 +22,32 @@ function connectPort() {
   send({ action: 'check-client-id' });
 }
 
-function send(msg) {
-  if (portAlive && port) {
-    try {
-      port.postMessage(msg);
-      return true;
-    } catch (e) {
-      console.error('[ShardTune Popup] Send failed:', e);
-      portAlive = false; 
-    }
-  } else {
-    console.warn('[ShardTune Popup] Port not alive:', { portAlive, port: !!port });
-  }
-  return false;
+function handleDisconnect(connection) {
+  if (port !== connection) return;
+  port = null;
+  sessionReady = false;
+  resetPlayerDataRequests();
+  resetControls();
+  setSleepExpiry(null);
+  setPollingStatus();
+  resetClearDataButton();
+  setTimeout(connectPort, reconnectDelay);
+  reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY);
 }
 
-connectPort();
+function send(msg) {
+  const connection = port;
+  if (!connection) return false;
+  try {
+    connection.postMessage(msg);
+    return true;
+  } catch (e) {
+    console.error('[ShardTune Popup] Send failed:', e);
+    handleDisconnect(connection);
+    connection.disconnect();
+    return false;
+  }
+}
 
 const $ = id => document.getElementById(id);
 
@@ -115,7 +114,6 @@ const els = {
   sRedirectUri: $('s-redirect-uri'),
   sClearData: $('s-clear-data'),
   notifLiked: $('notif-liked'),
-  notifFriends: $('notif-friends'),
   notifFocus: $('notif-focus'),
   shortcutsList: $('shortcuts-list'),
   sConfigureShortcuts: $('s-configure-shortcuts'),
@@ -133,6 +131,8 @@ let isTrackSaved = false;
 let sleepInterval = null;
 let sleepExpiresAt = null;
 let authenticated = null;
+let sessionReady = false;
+let pollingPaused = false;
 let userName = null;
 let lastDeviceId = null;
 let availableDeviceList = [];
@@ -141,6 +141,8 @@ let seeking = false;
 let changingVolume = false;
 let shuffleState = false;
 let repeatState = 'off';
+let confirmedShuffle = false;
+let confirmedRepeat = 'off';
 let controlSeq = 0;
 const pendingControls = new Map();
 
@@ -202,7 +204,18 @@ for (const button of [els.redirectUri, els.sRedirectUri]) {
 
 els.sAboutVer.textContent = `v${chrome.runtime.getManifest().version}`;
 const resumePolling = $('resume-polling');
-resumePolling.addEventListener('click', () => send({ action: 'resume-polling' }));
+const pollingStatus = $('polling-status');
+
+resumePolling.addEventListener('click', () => {
+  if (!send({ action: 'resume-polling' })) showToast('Could not contact ShardTune. Try again.');
+});
+
+function setPollingStatus(message = '') {
+  pollingPaused = Boolean(message);
+  pollingStatus.textContent = message;
+  resumePolling.hidden = !pollingPaused;
+  if (pollingPaused) resetPlayerDataRequests();
+}
 
 chrome.storage.local.get('client_id', r => {
   if (r.client_id && !els.clientIdInput.value) els.clientIdInput.value = r.client_id;
@@ -320,13 +333,12 @@ $('settings-client').addEventListener('submit', e => {
 
 // --- Settings: Notifications ---
 
-[els.notifLiked, els.notifFriends, els.notifFocus].forEach(cb => {
+[els.notifLiked, els.notifFocus].forEach(cb => {
   cb.addEventListener('change', () => {
     send({
       action: 'set-notif-settings',
       settings: {
         liked: els.notifLiked.checked,
-        friends: els.notifFriends.checked,
         focus: els.notifFocus.checked
       }
     });
@@ -572,12 +584,18 @@ function showAuth() {
 let playerDataRequested = false;
 const playerDataTimers = [];
 
-function resetPlayerView() {
-  userName = null;
-  updateGreeting();
+function resetPlayerDataRequests() {
   playerDataRequested = false;
   for (const request of playerDataTimers) clearTimeout(request);
   playerDataTimers.length = 0;
+}
+
+function resetPlayerView() {
+  userName = null;
+  updateGreeting();
+  sessionReady = false;
+  resetPlayerDataRequests();
+  setSleepExpiry(null);
   currentState = null;
   currentTrackUri = null;
   currentTrackId = null;
@@ -596,17 +614,14 @@ function resetPlayerView() {
   renderVolume(null);
   renderProgress(0, 0);
   updateWaveform(null);
-  pendingControls.clear();
-  shuffleState = false;
-  repeatState = 'off';
-  resumePolling.hidden = true;
-  els.shuffleBtn.setAttribute('aria-pressed', 'false');
-  setRepeat('off');
+  confirmedShuffle = false;
+  confirmedRepeat = 'off';
+  resetControls();
+  setPollingStatus();
   els.queueList.innerHTML = '<p class="empty">Waiting for playback…</p>';
   els.playlistsList.innerHTML = '<p class="empty">Waiting for playlists…</p>';
   els.playlistItems.innerHTML = '';
   els.deviceDropdown.innerHTML = '';
-  els.queueNote.classList.add('hidden');
 }
 
 function showPlayer() {
@@ -615,15 +630,17 @@ function showPlayer() {
   els.authScreen.classList.add('hidden');
   els.playerScreen.classList.remove('hidden');
   updateGreeting();
-  if (!playerDataRequested) {
-    playerDataRequested = true;
-    send({ action: 'get-queue' });
-    playerDataTimers.push(
-      setTimeout(() => send({ action: 'get-sleep' }), 200),
-      setTimeout(() => send({ action: 'get-profile' }), 400),
-      setTimeout(() => send({ action: 'get-playlists' }), 600),
-    );
-  }
+}
+
+function requestPlayerData() {
+  if (!sessionReady || pollingPaused || playerDataRequested) return;
+  playerDataRequested = true;
+  if (!send({ action: 'get-queue' })) return;
+  playerDataTimers.push(
+    setTimeout(() => send({ action: 'get-profile' }), 400),
+    setTimeout(() => send({ action: 'get-playlists' }), 600),
+  );
+  checkIfTrackSaved(currentTrackId);
 }
 
 function showAuthError(message) {
@@ -706,13 +723,34 @@ function renderVolume(device) {
   els.volPct.textContent = volume === null ? '—' : `${volume}%`;
 }
 
+function setShuffle(enabled) {
+  shuffleState = enabled;
+  els.shuffleBtn.setAttribute('aria-pressed', String(enabled));
+  els.queueNote.classList.toggle('hidden', !enabled);
+}
+
 function setRepeat(mode) {
+  repeatState = mode;
   els.repeatBtn.dataset.mode = mode;
   els.repeatBtn.setAttribute('aria-pressed', String(mode !== 'off'));
   setButtonLabel(els.repeatBtn, `Repeat: ${mode}`);
 }
 
+function resetControls() {
+  pendingControls.clear();
+  setShuffle(confirmedShuffle);
+  setRepeat(confirmedRepeat);
+}
+
 function renderState(state, availableDevices, controlsCurrent) {
+  if (controlsCurrent && !pendingControls.has('shuffle')) {
+    confirmedShuffle = state?.shuffle_state === true;
+    setShuffle(confirmedShuffle);
+  }
+  if (controlsCurrent && !pendingControls.has('repeat')) {
+    confirmedRepeat = state?.repeat_state || 'off';
+    setRepeat(confirmedRepeat);
+  }
   if (!state || !state.item) {
     currentState = null;
     currentTrackUri = null;
@@ -765,8 +803,10 @@ function renderState(state, availableDevices, controlsCurrent) {
     currentTrackId = track.id;
     isTrackSaved = false;
     updateLikeButton();
-    checkIfTrackSaved(track.id);
-    send({ action: 'get-queue' });
+    if (!pollingPaused) {
+      checkIfTrackSaved(track.id);
+      send({ action: 'get-queue' });
+    }
   }
 
   els.likeBtn.classList.toggle('hidden', !track.id);
@@ -782,16 +822,6 @@ function renderState(state, availableDevices, controlsCurrent) {
   setPlaying(Boolean(state.is_playing));
   renderProgress(state.progress_ms || 0, track.duration_ms || 0);
   renderVolume(state.device);
-
-  if (controlsCurrent && !pendingControls.has('shuffle')) {
-    shuffleState = state.shuffle_state === true;
-    els.shuffleBtn.setAttribute('aria-pressed', String(shuffleState));
-  }
-  els.queueNote.classList.toggle('hidden', !shuffleState);
-  if (controlsCurrent && !pendingControls.has('repeat')) {
-    repeatState = state.repeat_state || 'off';
-    setRepeat(repeatState);
-  }
 
   updateWaveform(state);
 
@@ -1049,22 +1079,25 @@ function showPlayDevicePicker() {
 els.nextBtn.addEventListener('click', () => send({ action: 'next' }));
 els.prevBtn.addEventListener('click', () => send({ action: 'previous' }));
 
+function sendControl(msg) {
+  msg.seq = ++controlSeq;
+  if (!send(msg)) {
+    showToast('Could not contact ShardTune. Try again.');
+    return false;
+  }
+  pendingControls.set(msg.action, msg.seq);
+  return true;
+}
+
 els.shuffleBtn.addEventListener('click', () => {
-  const newState = !shuffleState;
-  shuffleState = newState;
-  pendingControls.set('shuffle', ++controlSeq);
-  send({ action: 'shuffle', state: newState, seq: controlSeq });
-  els.shuffleBtn.setAttribute('aria-pressed', String(newState));
+  const state = !shuffleState;
+  if (sendControl({ action: 'shuffle', state })) setShuffle(state);
 });
 
 els.repeatBtn.addEventListener('click', () => {
   const modes = ['off', 'context', 'track'];
-  const nextIdx = (modes.indexOf(repeatState) + 1) % modes.length;
-  const next = modes[nextIdx];
-  repeatState = next;
-  pendingControls.set('repeat', ++controlSeq);
-  send({ action: 'repeat', mode: next, seq: controlSeq });
-  setRepeat(next);
+  const mode = modes[(modes.indexOf(repeatState) + 1) % modes.length];
+  if (sendControl({ action: 'repeat', mode })) setRepeat(mode);
 });
 
 // --- Seek ---
@@ -1139,7 +1172,8 @@ els.sleepBtn.addEventListener('click', () => {
 els.sleepDropdown.addEventListener('click', e => {
   const option = e.target.closest('.sleep-option');
   if (!option) return;
-  send({ action: 'set-sleep', minutes: Number(option.dataset.minutes) });
+  const minutes = Number(option.dataset.minutes);
+  if (send({ action: 'set-sleep', minutes }) && minutes === 0) setSleepExpiry(null);
   closeSheet();
 });
 
@@ -1152,16 +1186,29 @@ $('sleep-custom').addEventListener('submit', e => {
   sleepCustomInput.value = '';
 });
 
+function setSleepExpiry(expiresAt) {
+  sleepExpiresAt = expiresAt;
+  updateSleepBadge();
+  if (sleepExpiresAt !== null && sleepInterval === null) {
+    sleepInterval = setInterval(updateSleepBadge, 10000);
+  }
+}
+
 function updateSleepBadge() {
-  if (!sleepExpiresAt || Date.now() >= sleepExpiresAt) {
+  const remaining = Number.isFinite(sleepExpiresAt)
+    ? Math.ceil((sleepExpiresAt - Date.now()) / 60000)
+    : 0;
+  if (remaining <= 0) {
+    sleepExpiresAt = null;
+    clearInterval(sleepInterval);
+    sleepInterval = null;
     els.sleepBadge.classList.add('hidden');
+    els.sleepCountdown.textContent = '';
     els.sleepStatus.textContent = 'No active timer.';
-    if (sleepInterval) { clearInterval(sleepInterval); sleepInterval = null; }
     return;
   }
 
   els.sleepBadge.classList.remove('hidden');
-  const remaining = Math.max(0, Math.ceil((sleepExpiresAt - Date.now()) / 60000));
   els.sleepCountdown.textContent = `${remaining}m`;
   els.sleepStatus.textContent = `Timer active · ${remaining} min remaining.`;
 }
@@ -1217,6 +1264,7 @@ els.logoutBtn.addEventListener('click', () => {
   // screen and needs a live port to send 'authenticate' when the user logs back
   // in. Disabling reconnect here left the popup dead if the worker was evicted.
   send({ action: 'logout' });
+  setSleepExpiry(null);
   userName = null;
   stopProgressTimer();
 });
@@ -1235,13 +1283,19 @@ function handleMessage(msg) {
     case 'client-id-saved':
       showSetupDone();
       break;
-    case 'auth-success':
+    case 'auth-success': {
+      const firstReady = !sessionReady;
       authenticated = true;
+      sessionReady = true;
+      if (msg.pollingPaused && !pollingPaused) setPollingStatus('Spotify playback polling is paused.');
       els.authBtnLabel.textContent = 'Connect Spotify';
       els.authBtn.disabled = false;
       els.authError.classList.add('hidden');
       showPlayer();
+      if (firstReady) send({ action: 'get-sleep' });
+      requestPlayerData();
       break;
+    }
     case 'auth-error':
       showAuthError(msg.data);
       break;
@@ -1254,8 +1308,14 @@ function handleMessage(msg) {
       if (pendingControls.get(msg.action) === msg.seq) pendingControls.delete(msg.action);
       break;
     case 'quota-paused':
+      setPollingStatus('Playback polling is paused because Spotify’s API quota was reached.');
+      break;
+    case 'playback-blocked':
+      setPollingStatus(msg.data || 'Spotify blocked playback polling.');
+      break;
     case 'quota-resumed':
-      resumePolling.hidden = msg.type === 'quota-resumed';
+      setPollingStatus();
+      requestPlayerData();
       break;
     case 'analytics':
       if (!authenticated) return;
@@ -1300,28 +1360,16 @@ function handleMessage(msg) {
       showToast(msg.data);
       break;
     case 'sleep-set':
-      sleepExpiresAt = msg.data?.expiresAt;
-      updateSleepBadge();
-      clearInterval(sleepInterval);
-      sleepInterval = setInterval(updateSleepBadge, 10000);
+    case 'sleep-status':
+      if (sessionReady) setSleepExpiry(msg.data?.expiresAt);
       break;
     case 'sleep-cleared':
     case 'sleep-fired':
-      sleepExpiresAt = null;
-      updateSleepBadge();
-      break;
-    case 'sleep-status':
-      if (msg.data?.expiresAt && msg.data.expiresAt > Date.now()) {
-        sleepExpiresAt = msg.data.expiresAt;
-        updateSleepBadge();
-        clearInterval(sleepInterval);
-        sleepInterval = setInterval(updateSleepBadge, 10000);
-      }
+      setSleepExpiry(null);
       break;
     case 'notif-settings':
       if (msg.data) {
         els.notifLiked.checked = msg.data.liked !== false;
-        els.notifFriends.checked = msg.data.friends !== false;
         els.notifFocus.checked = msg.data.focus !== false;
       }
       break;
@@ -1376,3 +1424,5 @@ function showToast(message) {
   el.textContent = message;
   toastTimer = setTimeout(() => { el.textContent = ''; }, 2000);
 }
+
+connectPort();

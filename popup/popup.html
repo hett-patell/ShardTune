@@ -45,9 +45,10 @@
           <button id="settings-btn" class="icon-btn" type="button" title="Settings" aria-label="Settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="ui.svg#settings"></use></svg></button>
         </div>
       </header>
-      <div class="greeting-bar"><span id="greeting-label" class="eyebrow"></span><span id="greeting-name-lg"></span><button id="resume-polling" class="text-btn" type="button" hidden>Retry Spotify polling</button></div>
+      <div class="greeting-bar"><span id="greeting-label" class="eyebrow"></span><span id="greeting-name-lg"></span><button id="resume-polling" class="text-btn" type="button" aria-describedby="polling-status" hidden>Retry Spotify polling</button></div>
       <div class="page-scroll">
         <section class="player" aria-labelledby="track-name">
+          <p id="polling-status" class="hint" role="status"></p>
           <div class="hero">
             <div id="art-frame" class="art-frame">
               <span id="art-link" class="hidden"><img id="album-art" alt="" referrerpolicy="no-referrer"></span>
@@ -161,7 +162,6 @@
         <div class="setting" data-connected-only>
           <h3>Notifications</h3>
           <label class="s-toggle"><span><strong>Liked song alerts</strong><small>Notify when a saved track plays on shuffle</small></span><input type="checkbox" id="notif-liked" checked></label>
-          <label class="s-toggle"><span><strong>Friend activity</strong><small>Notify when friends play new tracks</small></span><input type="checkbox" id="notif-friends" checked></label>
           <label class="s-toggle"><span><strong>Focus reminders</strong><small>Hourly nudge after extended sessions</small></span><input type="checkbox" id="notif-focus" checked></label>
         </div>
         <div class="setting" data-connected-only>

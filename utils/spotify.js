@@ -71,10 +71,10 @@ export function getRedirectURL() {
   return REDIRECT_URI;
 }
 
-async function removePendingAuth(expectedState) {
+async function removePendingAuth(expectedState, canRemove = () => true) {
   return withAuthLock(async () => {
     const flow = await storage.get(PENDING_AUTH_KEY);
-    if (!flow || (expectedState && flow.state !== expectedState)) return null;
+    if (!flow || (expectedState && flow.state !== expectedState) || !canRemove()) return null;
     await storage.remove(PENDING_AUTH_KEY);
     return flow;
   });
@@ -110,32 +110,38 @@ export function startAuthentication() {
   });
 }
 
-const exchanging = new Set();
+const exchangingTabs = new Set();
 
 export async function handleAuthNavigation({ url, tabId, frameId }) {
-  if (frameId !== 0 || url.split(/[?#]/, 1)[0] !== REDIRECT_URI) return { handled: false };
-  const flow = await storage.get(PENDING_AUTH_KEY);
-  if (!flow || flow.tabId !== tabId || exchanging.has(flow.state)) return { handled: false };
+  if (frameId !== 0 || url.split(/[?#]/, 1)[0] !== REDIRECT_URI || exchangingTabs.has(tabId)) {
+    return { handled: false };
+  }
 
-  exchanging.add(flow.state);
+  // Mark the callback synchronously before storage yields to a tab-close event.
+  exchangingTabs.add(tabId);
   try {
-    if (flow.expiresAt <= Date.now()) throw new Error('Spotify authorization timed out');
-    const tokens = await handleRedirect(url, flow.state, flow.codeVerifier, flow.clientId, REDIRECT_URI);
-    const sessionId = await saveNewSessionTokens(tokens, flow.state);
-    return { handled: true, sessionId };
-  } catch (error) {
-    if (!(await removePendingAuth(flow.state))) return { handled: false };
-    return { handled: true, error };
+    const flow = await storage.get(PENDING_AUTH_KEY);
+    if (!flow || flow.tabId !== tabId) return { handled: false };
+    try {
+      if (flow.expiresAt <= Date.now()) throw new Error('Spotify authorization timed out');
+      const tokens = await handleRedirect(url, flow.state, flow.codeVerifier, flow.clientId, REDIRECT_URI);
+      const sessionId = await saveNewSessionTokens(tokens, flow.state);
+      return { handled: true, sessionId };
+    } catch (error) {
+      if (!(await removePendingAuth(flow.state))) return { handled: false };
+      return { handled: true, error };
+    } finally {
+      chrome.tabs.remove(tabId).catch(() => {});
+    }
   } finally {
-    exchanging.delete(flow.state);
-    chrome.tabs.remove(tabId).catch(() => {});
+    exchangingTabs.delete(tabId);
   }
 }
 
 export async function handleAuthTabRemoved(tabId) {
   const flow = await storage.get(PENDING_AUTH_KEY);
   if (!flow || flow.tabId !== tabId) return null;
-  if (!(await removePendingAuth(flow.state))) return null;
+  if (!(await removePendingAuth(flow.state, () => !exchangingTabs.has(tabId)))) return null;
   return new Error('Auth cancelled — tab was closed');
 }
 
@@ -256,10 +262,9 @@ async function ensureCooldowns() {
   return cooldowns;
 }
 
-export async function hasQuotaCooldown() {
-  const limits = await ensureCooldowns();
-  const now = Date.now();
-  return Object.values(limits).some(limit => limit?.quota && limit.until > now);
+export async function hasPlaybackQuotaCooldown() {
+  const limit = (await ensureCooldowns())['GET /me/player'];
+  return Boolean(limit?.quota && limit.until > Date.now());
 }
 
 function staleSession() {
@@ -350,7 +355,7 @@ async function doRefresh(sessionId) {
     });
   } catch {
     if (!(await isSessionCurrent(sessionId))) throw staleSession();
-    throw new SpotifyError('Could not reach Spotify to refresh the connection. Try again shortly.');
+    throw new SpotifyError('Could not reach Spotify to refresh the connection. Try again shortly.', { code: 'NETWORK_ERROR' });
   }
   if (!(await isSessionCurrent(sessionId))) throw staleSession();
 
@@ -556,9 +561,9 @@ export function getTopTracks(timeRange = 'short_term', limit = 10) {
 // NB: /audio-features is deprecated by Spotify (403 for apps created after
 // 2024-11-27) and intentionally not used — energy comes from a local proxy.
 
-export async function checkSavedTracks(ids) {
+export async function checkSavedTracks(ids, sessionId) {
   const uris = ids.slice(0, 40).map(id => `spotify:track:${id}`).join(',');
-  return apiFetch(`/me/library/contains?uris=${encodeURIComponent(uris)}`);
+  return apiFetch(`/me/library/contains?uris=${encodeURIComponent(uris)}`, undefined, sessionId);
 }
 
 export async function saveTrack(id) {

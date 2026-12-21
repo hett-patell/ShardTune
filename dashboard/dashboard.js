@@ -17,6 +17,10 @@ function connectPort() {
 
   port.onDisconnect.addListener(() => {
     portAlive = false;
+    authenticated = false;
+    if (retryingPlayback) {
+      stopPlaybackRetry('Connection lost. Retry playback polling after ShardTune reconnects.');
+    }
     setTimeout(connectPort, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY);
   });
@@ -28,8 +32,13 @@ function connectPort() {
 }
 
 function send(msg) {
-  if (portAlive && port) {
-    try { port.postMessage(msg); } catch { portAlive = false; }
+  if (!portAlive) return false;
+  try {
+    port.postMessage(msg);
+    return true;
+  } catch {
+    portAlive = false;
+    return false;
   }
 }
 
@@ -39,22 +48,31 @@ let historyData = null;
 let currentRange = 'short_term'; // active Top Artists/Tracks time window
 const defaultAuthNote = $('dash-auth-note').textContent;
 const apiWarnings = new Map();
+const sharePreview = $('share-preview');
+const shareButton = $('share-btn');
+const retryPlayback = $('retry-playback');
+let authenticated = false;
+let pollingPaused = false;
+let awaitingPlaybackState = false;
+let retryingPlayback = false;
+let refreshSequence = 0;
 
 setLoadingStates();
 connectPort();
 
 function requestAll(force = false) {
+  const sequence = ++refreshSequence;
   const actions = [
-    ['get-analytics', {}],
-    ['get-devices', {}],
-    ['get-history', { force }],
-    ['get-music-memory', {}],
-    ['get-friends', { force }],
-    ['get-vibe-sync', { force }],
-    ['get-liked-songs', {}]
+    { action: 'get-analytics' },
+    { action: 'get-devices' },
+    { action: 'get-history', force },
+    { action: 'get-music-memory' },
+    { action: 'get-liked-songs' }
   ];
-  actions.forEach(([action, extra], i) => {
-    setTimeout(() => send({ action, ...extra }), i * 50);
+  actions.forEach((request, i) => {
+    setTimeout(() => {
+      if (sequence === refreshSequence && authenticated && (force || !pollingPaused)) send(request);
+    }, i * 50);
   });
 }
 
@@ -95,9 +113,6 @@ function resetDashboardView() {
   renderHero(null);
   renderLibraryStats(null);
   renderDevices({ devices: [] });
-  renderFriends({ friends: [] });
-  renderVibeSync({ friends: [], myEnergy: null });
-  $('share-preview').classList.remove('active');
 }
 
 function safe(fn, label) {
@@ -162,16 +177,85 @@ function showConnection(connected) {
   const wasHidden = main.classList.contains('hidden');
   main.classList.toggle('hidden', !connected);
   if (connected && wasHidden) drawEnergyChart();
-  if (!connected) $('share-preview').classList.remove('active');
+  if (!connected && sharePreview.open) sharePreview.close();
 }
+
+function stopPlaybackRetry(message) {
+  retryingPlayback = false;
+  retryPlayback.removeAttribute('aria-disabled');
+  $('playback-hold-message').textContent = message;
+}
+
+function showPlaybackHold(message) {
+  pollingPaused = true;
+  awaitingPlaybackState = false;
+  showApiWarning('Playback');
+  $('playback-hold').classList.remove('hidden');
+  stopPlaybackRetry(message);
+}
+
+function clearPlaybackHold() {
+  const restoreFocus = document.activeElement === retryPlayback;
+  pollingPaused = false;
+  awaitingPlaybackState = false;
+  stopPlaybackRetry('');
+  $('playback-hold').classList.add('hidden');
+  if (restoreFocus) $('refresh-all').focus();
+}
+
+function startPlaybackRetry(message) {
+  retryingPlayback = true;
+  retryPlayback.setAttribute('aria-disabled', 'true');
+  $('playback-hold-message').textContent = message;
+}
+
+function waitForPlaybackState() {
+  awaitingPlaybackState = true;
+  startPlaybackRetry('Checking whether Spotify playback is available…');
+}
+
+retryPlayback.addEventListener('click', () => {
+  if (retryingPlayback) return;
+  if (!authenticated || !send({ action: 'resume-polling' })) {
+    stopPlaybackRetry('Still reconnecting. Try again in a moment.');
+    return;
+  }
+  startPlaybackRetry('Retrying playback polling…');
+});
 
 function handleMessage(msg) {
   switch (msg.type) {
-    case 'auth-success':
+    case 'auth-success': {
+      const wasAuthenticated = authenticated;
+      const wasPaused = pollingPaused;
+      authenticated = true;
+      showNotice('connection-warning');
       showConnection(true);
-      requestAll();
+      if (msg.pollingPaused) {
+        if (!wasPaused || awaitingPlaybackState) {
+          showPlaybackHold('Playback polling is paused. Retry to resume playback updates.');
+        }
+      } else if (wasPaused) {
+        waitForPlaybackState();
+      } else if (!wasAuthenticated) {
+        requestAll();
+      }
+      break;
+    }
+    case 'quota-paused':
+      showPlaybackHold(msg.data || 'Spotify’s API quota paused playback polling. Try again later.');
+      break;
+    case 'playback-blocked':
+      showPlaybackHold(msg.data || 'Spotify denied playback access. Check your Spotify app permissions, then retry.');
+      break;
+    case 'quota-resumed':
+      if (pollingPaused) waitForPlaybackState();
       break;
     case 'state':
+      if (awaitingPlaybackState && authenticated) {
+        clearPlaybackHold();
+        requestAll();
+      }
       showNotice('connection-warning');
       showApiWarning('Playback');
       currentState = msg.data;
@@ -214,12 +298,6 @@ function handleMessage(msg) {
       showApiWarning('Devices', msg.data?.error ? [msg.data.error] : undefined);
       safe(() => renderDevices(msg.data), 'devices');
       break;
-    case 'friends':
-      safe(() => renderFriends(msg.data), 'friends');
-      break;
-    case 'vibe-sync':
-      safe(() => renderVibeSync(msg.data), 'vibe-sync');
-      break;
     case 'music-memory':
       safe(() => renderMusicMemory(msg.data), 'music-memory');
       break;
@@ -232,19 +310,29 @@ function handleMessage(msg) {
       break;
     case 'connection-error':
       $('dash-connecting').classList.add('hidden');
-      showNotice('connection-warning', msg.data);
+      if (awaitingPlaybackState) {
+        stopPlaybackRetry(`Could not confirm playback access: ${msg.data} Retry playback polling to try again.`);
+      } else {
+        showNotice('connection-warning', msg.data);
+      }
       break;
     case 'error':
-      showApiWarning('Playback', [msg.data.message]);
+      if (retryingPlayback) {
+        stopPlaybackRetry(`Could not resume playback polling: ${msg.data.message} Use Retry playback polling to try again.`);
+      } else {
+        showApiWarning('Playback', [msg.data.message]);
+      }
       break;
     case 'analytics-cleared':
       clearAnalyticsView();
       break;
     case 'auth-required':
+      authenticated = false;
+      refreshSequence += 1;
       $('dash-auth-note').textContent = msg.data || defaultAuthNote;
-      showNotice('connection-warning');
-      resetDashboardView();
       showConnection(false);
+      clearPlaybackHold();
+      resetDashboardView();
       break;
   }
 }
@@ -652,66 +740,7 @@ function renderLog(history) {
   }).join('');
 }
 
-// === Friends ===
-
-function renderFriends(data) {
-  const c = $('friends-list');
-  if (!data) return;
-
-  if (data.error) {
-    c.innerHTML = `<div class="friends-error">${esc(data.error)}</div>`;
-    return;
-  }
-
-  if (!data.friends?.length) {
-    c.innerHTML = '<div class="empty-panel">No friend activity right now</div>';
-    return;
-  }
-
-  c.innerHTML = data.friends.map(f => {
-    const ago = timeAgo(f.timestamp);
-    const initial = esc((f.user.name || '?')[0].toUpperCase());
-    const avatar = f.user.image
-      ? `<img src="${safeImg(f.user.image)}" alt="">`
-      : `<div class="friend-avatar-ph">${initial}</div>`;
-    const trackArt = f.track.image ? `<img src="${safeImg(f.track.image)}" alt="">` : '';
-    const ctx = f.track.context ? `<div class="friend-context">${esc(f.track.context)}</div>` : '';
-
-    return `<div class="friend-row">
-      <div class="friend-avatar">${avatar}</div>
-      <div class="friend-info">
-        <div class="friend-name">${esc(f.user.name)}</div>
-        <div class="friend-track">${esc(f.track.name)}${f.track.artist ? ' · ' + esc(f.track.artist) : ''}</div>
-        ${ctx}
-      </div>
-      <div class="friend-art">${trackArt}</div>
-      <div class="friend-time">${ago}</div>
-    </div>`;
-  }).join('');
-}
-
-function timeAgo(ts) {
-  if (!ts) return '';
-  const d = Date.now() - ts;
-  const m = Math.floor(d / 60000);
-  if (m < 1) return 'now';
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h`;
-  return `${Math.floor(h / 24)}d`;
-}
-
- $('friends-refresh').addEventListener('click', () => {
-  $('friends-list').innerHTML = '<div class="empty-panel">Loading...</div>';
-  send({ action: 'get-friends', force: true });
-});
-
-// === Vibe Sync ===
-
- $('vibe-refresh').addEventListener('click', () => {
-  $('vibe-sync').innerHTML = '<div class="empty-panel">Loading...</div>';
-  send({ action: 'get-vibe-sync', force: true });
-});
+// === Music Memory ===
 
 function vibeMood(energy) {
   if (energy >= 80) return 'grind mode';
@@ -720,111 +749,6 @@ function vibeMood(energy) {
   if (energy >= 35) return 'chill wave';
   return 'zen mode';
 }
-
-function calculateVibeScore(my, friend) {
-  if (my.energy == null || friend.energy == null) return null;
-
-  // Factor 1: Energy similarity (50%)
-  const energyDiff = Math.abs(my.energy - friend.energy);
-  const energyScore = Math.max(0, 100 - energyDiff * 1.2);
-
-  // Factor 2: Artist match (35%)
-  let artistScore = 0;
-  if (my.artist && friend.artist) {
-    if (my.artist === friend.artist) {
-      artistScore = 100; // Same artist
-    } else if (my.artist.includes(friend.artist) || friend.artist.includes(my.artist)) {
-      artistScore = 70; // Partial match (e.g., "feat." collaborations)
-    }
-  }
-
-  // Factor 3: Time alignment (15%) — circular distance for hour wrap-around
-  const rawDiff = Math.abs(my.hour - friend.hour);
-  const hourDiff = Math.min(rawDiff, 24 - rawDiff);
-  const timeScore = Math.max(0, 100 - hourDiff * 20);
-
-  return Math.round(energyScore * 0.5 + artistScore * 0.35 + timeScore * 0.15);
-}
-
-function vibeMessage(name, score, myEnergy, friendEnergy, sameArtist) {
-  if (score >= 85 && sameArtist) return `You and <strong>${esc(name)}</strong> are both vibing to the same artist`;
-  if (score >= 85) return `You and <strong>${esc(name)}</strong> are in perfect sync`;
-  if (score >= 70 && sameArtist) return `You and <strong>${esc(name)}</strong> share the same taste`;
-  if (score >= 70) return `<strong>${esc(name)}</strong> is vibing close to you`;
-  if (score >= 50) return `<strong>${esc(name)}</strong> is on a different wavelength`;
-  return `<strong>${esc(name)}</strong> is worlds apart`;
-}
-
-function scoreClass(s) {
-  if (s >= 85) return 'hot';
-  if (s >= 70) return 'match';
-  if (s >= 50) return 'warm';
-  if (s >= 30) return 'cool';
-  return 'cold';
-}
-
-function renderVibeSync(data) {
-  const c = $('vibe-sync');
-  if (!data) return;
-
-  if (data.error) {
-    c.innerHTML = `<div class="friends-error">${esc(data.error)}</div>`;
-    return;
-  }
-
-  if (!data.friends?.length) {
-    c.innerHTML = '<div class="empty-panel">No friends online to vibe check</div>';
-    return;
-  }
-
-  if (data.myEnergy == null) {
-    c.innerHTML = '<div class="empty-panel">Play something first to see vibe matches</div>';
-    return;
-  }
-
-  const myData = {
-    energy: data.myEnergy,
-    artist: data.myArtist || '',
-    hour: data.myHour ?? new Date().getHours()
-  };
-
-  c.innerHTML = data.friends.map(f => {
-    if (f.energy == null) {
-      return `<div class="vs-row">
-        <div class="vs-avatar">${f.user.image ? `<img src="${safeImg(f.user.image)}">` : `<div class="vs-avatar-ph">${esc((f.user.name || '?')[0])}</div>`}</div>
-        <div class="vs-info">
-          <div class="vs-line"><strong>${esc(f.user.name)}</strong></div>
-          <div class="vs-sub">${esc(f.track.name)}${f.track.artist ? ' · ' + esc(f.track.artist) : ''}</div>
-        </div>
-        <div class="vs-score"><span class="vs-pct cold">--</span><div class="vs-score-label">NO DATA</div></div>
-      </div>`;
-    }
-
-    const friendData = {
-      energy: f.energy,
-      artist: f.artist || '',
-      hour: f.hour ?? myData.hour
-    };
-
-    const score = calculateVibeScore(myData, friendData);
-    const sameArtist = myData.artist && friendData.artist && 
-                       (myData.artist === friendData.artist || 
-                        myData.artist.includes(friendData.artist) || 
-                        friendData.artist.includes(myData.artist));
-    const msg = vibeMessage(f.user.name, score, myData.energy, friendData.energy, sameArtist);
-
-    return `<div class="vs-row">
-      <div class="vs-avatar">${f.user.image ? `<img src="${safeImg(f.user.image)}">` : `<div class="vs-avatar-ph">${esc((f.user.name || '?')[0])}</div>`}</div>
-      <div class="vs-info">
-        <div class="vs-line">${msg}</div>
-        <div class="vs-sub">${esc(f.track.name)}${f.track.artist ? ' · ' + esc(f.track.artist) : ''}</div>
-      </div>
-      <div class="vs-score"><span class="vs-pct ${scoreClass(score)}">${score}%</span><div class="vs-score-label">MATCH</div></div>
-    </div>`;
-  }).join('');
-}
-
-// === Music Memory ===
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -1088,7 +1012,7 @@ function renderLibraryStats(data) {
   monthAgo.setDate(1);
   monthAgo.setMonth(monthAgo.getMonth() - 1);
   monthAgo.setDate(Math.min(day, new Date(monthAgo.getFullYear(), monthAgo.getMonth() + 1, 0).getDate()));
-  const addedThisMonth = items.filter(i => new Date(i.added_at) > monthAgo).length;
+  const addedInPastMonth = items.filter(i => new Date(i.added_at) > monthAgo).length;
   const isSample = total > items.length;
 
   const uniqueArtists = new Set();
@@ -1106,8 +1030,8 @@ function renderLibraryStats(data) {
         <div class="library-stat-label">LIKED SONGS</div>
       </div>
       <div class="library-stat">
-        <div class="library-stat-val amber">${addedThisMonth}</div>
-        <div class="library-stat-label">ADDED THIS MONTH</div>
+        <div class="library-stat-val amber">${addedInPastMonth}</div>
+        <div class="library-stat-label">ADDED IN PAST MONTH</div>
       </div>
       <div class="library-stat">
         <div class="library-stat-val">${uniqueArtists.size}</div>
@@ -1137,17 +1061,17 @@ function renderLibraryStats(data) {
 
 // === Share Card ===
 
-$('share-btn').addEventListener('click', () => {
+shareButton.addEventListener('click', () => {
   renderShareCard();
-  $('share-preview').classList.add('active');
+  sharePreview.showModal();
 });
 
-$('share-close').addEventListener('click', () => {
-  $('share-preview').classList.remove('active');
+sharePreview.addEventListener('click', e => {
+  if (e.target === sharePreview) sharePreview.close();
 });
 
-$('share-preview').addEventListener('click', e => {
-  if (e.target === $('share-preview')) $('share-preview').classList.remove('active');
+sharePreview.addEventListener('close', () => {
+  shareButton.focus();
 });
 
 let shareArtwork;
@@ -1278,8 +1202,15 @@ $('share-download').addEventListener('click', () => {
 // === Export ===
 
 $('export-json-btn').addEventListener('click', () => {
-  const d = { ...analyticsData };
-  if (historyData) d.history = historyData;
+  const d = {};
+  if (analyticsData) {
+    const { session, streak, peakHours } = analyticsData;
+    Object.assign(d, { session, streak, peakHours });
+  }
+  if (historyData) {
+    const { energyCurve, peakHours, history, topArtists, topTracks, errors } = historyData;
+    d.history = { energyCurve, peakHours, history, topArtists, topTracks, errors };
+  }
   const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.download = `shardtune-${new Date().toISOString().split('T')[0]}.json`;
@@ -1302,7 +1233,7 @@ function trunc(s, n) {
 // CSS updates the panels directly; painted canvases need a redraw.
 new MutationObserver(() => {
   drawEnergyChart();
-  if ($('share-preview').classList.contains('active')) renderShareCard();
+  if (sharePreview.open) renderShareCard();
 }).observe(document.documentElement, { attributeFilter: ['data-theme'] });
 
 let resizeTimer;

@@ -20,7 +20,7 @@ Control playback, manage your queue, search tracks, track listening habits — w
 
 ## Why ShardTune?
 
-Most Spotify extensions give you a play/pause button and call it a day. ShardTune gives you the full picture — playback control, queue management, search, playlists, friend activity, and a complete analytics dashboard — all running locally in your browser with zero external dependencies.
+ShardTune brings playback control, queue management, search, playlists, and a listening analytics dashboard into your browser with zero external dependencies.
 
 No frameworks. No build step. No servers collecting your data. Just vanilla JS talking directly to the Spotify Web API.
 
@@ -64,15 +64,12 @@ A full-page dashboard that breaks down your listening habits. All data is comput
 - **Top Artists & Tracks** — your most-played music, ranked over the last 4 weeks, 6 months, or all time
 - **Listening Log** — chronological history of recently played tracks
 - **Album Mosaic** — visual grid of your recent albums
-- **Friend Activity** — see what friends are playing in real time
-- **Vibe Sync** — compare your music taste with friends using multi-factor matching
 - **Share Card** — export your stats as a shareable PNG
 - **Export JSON** — download raw analytics data for backup or your own analysis
 
 ### Smart Notifications
 
 - **Liked Song Alerts** — notifies you when a saved track comes on during shuffle
-- **Friend Activity** — heads up when someone you follow starts playing
 - **Focus Reminders** — gentle nudge after extended listening sessions
 - **Fully Configurable** — toggle each notification type independently in Settings
 
@@ -133,12 +130,10 @@ Spotify requires you to authorize again after six months. When prompted, open Sh
 popup / dashboard  <──port──>  service worker (MV3)  <──Web API──>  Spotify
                                     |
                              chrome.storage.local
-                                    |
-                   content scripts on open.spotify.com (friend activity)
 ```
 
 - **Auth** — OAuth 2.0 PKCE with loopback redirect. Tokens stored locally, refreshed with a mutex to prevent stampede.
-- **Polling** — Respects `429 Retry-After`. If Spotify’s quota runs out, automatic polling stays paused after the cooldown. Use **Retry Spotify polling** in the popup to resume.
+- **Polling** — Respects `429 Retry-After`. If Spotify denies playback access or the playback quota runs out, polling stays paused until you retry from the popup or dashboard. Quota errors in other features do not pause Now Playing.
 - **Analytics** — 100% local computation. Peak hours, music memory, and streaks persist through write-through caching so MV3 worker eviction doesn't lose data.
 - **Energy Estimate** — ShardTune uses track length and explicit tags as a local heuristic. It is not measured from audio and does not use track popularity, which Spotify’s Personal API does not provide.
 
@@ -146,7 +141,7 @@ popup / dashboard  <──port──>  service worker (MV3)  <──Web API─�
 
 ## Privacy
 
-Your data **never leaves your device**. No analytics servers, no tracking pixels, no third-party scripts. Everything lives in `chrome.storage.local`. One-click "Clear Analytics" in Settings wipes it all.
+ShardTune stores its listening analytics locally and calls only Spotify’s documented Web API for Spotify data. There is no analytics server or web-player credential collection. **Disconnect Spotify** removes local listening analytics so they do not carry over to another account. You can also use **Clear Analytics** while connected.
 
 ---
 
@@ -177,7 +172,6 @@ Your data **never leaves your device**. No analytics servers, no tracking pixels
 ## Disclaimer
 
 - Not affiliated with, endorsed by, or sponsored by Spotify.
-- Friend Activity and Vibe Sync use an unofficial Spotify endpoint that may break without notice.
 - Playback control requires Spotify Premium (Spotify API restriction).
 
 ---

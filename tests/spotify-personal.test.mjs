@@ -399,6 +399,21 @@ test('OAuth navigation for another tab is ignored', async () => {
   expect(stored.pendingAuthFlow).toMatchObject({ state: flow.state, tabId: 77 });
 });
 
+test('closing the consent tab after the callback begins does not cancel the approved login', async () => {
+  const spotify = await client();
+  const flow = await spotify.startAuthentication();
+  const started = deferred();
+  const response = deferred();
+  globalThis.fetch = () => { started.resolve(); return response.promise; };
+  const url = `${spotify.getRedirectURL()}?code=fixture-code&state=${flow.state}`;
+  const callback = spotify.handleAuthNavigation({ frameId: 0, tabId: flow.tabId, url });
+  await started.promise;
+  expect(await spotify.handleAuthTabRemoved(flow.tabId)).toBeNull();
+  response.resolve(Response.json({ access_token: 'approved', refresh_token: 'approved-refresh', expires_in: 3600 }));
+  expect(await callback).toMatchObject({ handled: true, sessionId: expect.any(String) });
+  expect(stored.access_token).toBe('approved');
+});
+
 test('disconnecting during the OAuth exchange does not install its credentials', async () => {
   const spotify = await client();
   const flow = await spotify.startAuthentication();
@@ -438,8 +453,20 @@ async function worker() {
       const messages = [];
       const onMessage = event();
       const onDisconnect = event();
-      chrome.runtime.onConnect.emit({ onMessage, onDisconnect, postMessage: message => messages.push(message) });
-      return { messages, send: message => onMessage.emit(message), disconnect: () => onDisconnect.emit() };
+      const listeners = new Map();
+      chrome.runtime.onConnect.emit({ onMessage, onDisconnect, postMessage(message) {
+        messages.push(message);
+        listeners.get(message.type)?.(message);
+      } });
+      return {
+        messages,
+        send: message => onMessage.emit(message),
+        wait(type) {
+          return messages.find(message => message.type === type) ??
+            new Promise(resolve => listeners.set(type, resolve));
+        },
+        disconnect: () => onDisconnect.emit()
+      };
     }
   };
 }
@@ -515,7 +542,8 @@ test('quota pause survives a worker restart and an expired cooldown until an exp
   expect(playerReads).toBe(1);
   const port = restarted.connect();
   try {
-    await port.send({ action: 'check-client-id' });
+    expect(await port.wait('auth-success')).toMatchObject({ pollingPaused: true });
+    await port.wait('quota-paused');
     expect(playerReads).toBe(1);
     await port.send({ action: 'resume-polling' });
     await restarted.fire('shardtune-poll');
@@ -525,3 +553,118 @@ test('quota pause survives a worker restart and an expired cooldown until an exp
     await port.send({ action: 'logout' });
   }
 });
+
+test('a signed-out dashboard receives a definitive state without Spotify traffic', async () => {
+  delete stored.access_token;
+  delete stored.refresh_token;
+  let requests = 0;
+  globalThis.fetch = () => { requests++; throw new Error('Unexpected request'); };
+  const bg = await worker();
+  const port = bg.connect();
+  try {
+    await port.wait('auth-required');
+    await bg.fire('shardtune-poll');
+    expect(requests).toBe(0);
+  } finally {
+    port.disconnect();
+  }
+});
+
+test('disconnect removes previous listening aggregates and legacy web credentials', async () => {
+  Object.assign(stored, {
+    peakHours: Array(24).fill(5), musicMemory: [{ plays: 7 }], streak: { count: 3 },
+    shardtune_web_token: 'legacy-fixture', shardtune_web_token_ts: now
+  });
+  globalThis.fetch = async () => new Response(null, { status: 204 });
+  const bg = await worker();
+  const port = bg.connect();
+  try {
+    await port.send({ action: 'logout' });
+    await port.wait('auth-required');
+    for (const key of ['peakHours', 'musicMemory', 'streak', 'shardtune_web_token', 'shardtune_web_token_ts']) {
+      expect(stored[key]).toBeUndefined();
+    }
+  } finally {
+    port.disconnect();
+  }
+});
+
+test('playback 403 stops polling across worker restart and permits a manual retry', async () => {
+  let playerReads = 0;
+  globalThis.fetch = async url => {
+    if (new URL(url).pathname !== '/v1/me/player') return Response.json({ devices: [] });
+    return ++playerReads === 1 ? Response.json({ error: { status: 403 } }, { status: 403 }) : new Response(null, { status: 204 });
+  };
+  const first = await worker();
+  await first.fire('shardtune-poll');
+  await first.fire('shardtune-poll');
+  expect(playerReads).toBe(1);
+  expect(first.alarms.has('shardtune-poll')).toBe(false);
+  const restarted = await worker();
+  const port = restarted.connect();
+  try {
+    expect(await port.wait('auth-success')).toMatchObject({ pollingPaused: true });
+    expect((await port.wait('playback-blocked')).data).toContain('denied playback access');
+    expect(playerReads).toBe(1);
+    await port.send({ action: 'resume-polling' });
+    await port.wait('state');
+    expect(playerReads).toBe(2);
+  } finally {
+    port.disconnect();
+    await port.send({ action: 'logout' });
+  }
+});
+
+test('quota exhaustion in search and device fallback does not interrupt playback polling', async () => {
+  let playerReads = 0;
+  globalThis.fetch = async url => {
+    if (new URL(url).pathname === '/v1/me/player') {
+      playerReads++;
+      return new Response(null, { status: 204 });
+    }
+    return waitResponse(500, 'QUOTA_EXCEEDED');
+  };
+  const bg = await worker();
+  const port = bg.connect();
+  try {
+    await port.wait('state');
+    await port.send({ action: 'search', query: 'fixture', seq: 1 });
+    expect((await port.wait('search-results')).error).toContain('quota exceeded');
+    const reads = playerReads;
+    await bg.fire('shardtune-poll');
+    expect(playerReads).toBeGreaterThan(reads);
+    expect(port.messages.some(message => message.type === 'quota-paused')).toBe(false);
+  } finally {
+    port.disconnect();
+    await port.send({ action: 'logout' });
+  }
+});
+
+for (const [status, expectedAttempts] of [[403, 1], [503, 3]]) {
+  test(`sleep pause HTTP ${status} stops after ${expectedAttempts} attempt(s)`, async () => {
+    stored.sleepTimer = now;
+    let attempts = 0;
+    globalThis.fetch = async url => {
+      if (new URL(url).pathname === '/v1/me/player/pause') {
+        attempts++;
+        return Response.json({ error: { status } }, { status });
+      }
+      return new Response(null, { status: 204 });
+    };
+    const bg = await worker();
+    const port = bg.connect();
+    try {
+      for (let i = 0; i < expectedAttempts; i++) {
+        await bg.fire('shardtune-sleep');
+        now += 60_000;
+      }
+      await port.wait('sleep-cleared');
+      expect(attempts).toBe(expectedAttempts);
+      expect(bg.alarms.has('shardtune-sleep')).toBe(false);
+      expect(stored.sleepTimer).toBeUndefined();
+    } finally {
+      port.disconnect();
+      await port.send({ action: 'logout' });
+    }
+  });
+}

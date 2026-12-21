@@ -1,17 +1,14 @@
 import * as spotify from './spotify.js';
-import * as buddylist from './buddylist.js';
 import { getSession as getStoredSession, setSession as setStoredSession, removeSession } from './session-storage.js';
 
-const FRIEND_POLL_MS = 180000;
 const FOCUS_REMIND_MS = 3600000;
 const RUNTIME_KEY = 'notificationSession';
 
 let lastTrackId = null;
-let lastFriendPoll = 0;
-let knownFriendTracks = new Map();
+let revision = 0;
 let lastFocusRemindAt = 0;
 let totalListenMs = 0;
-let enabled = { friends: true, liked: true, focus: true };
+let enabled = { liked: true, focus: true };
 let settingsPromise = null;
 let runtimeReady = null;
 const notificationTimers = new Map();
@@ -22,15 +19,8 @@ function loadRuntime() {
       .then(raw => {
         if (raw && typeof raw === 'object') {
           lastTrackId = typeof raw.lastTrackId === 'string' ? raw.lastTrackId : null;
-          lastFriendPoll = Number.isFinite(raw.lastFriendPoll) ? raw.lastFriendPoll : 0;
           lastFocusRemindAt = Number.isFinite(raw.lastFocusRemindAt) ? raw.lastFocusRemindAt : 0;
           totalListenMs = Number.isFinite(raw.totalListenMs) ? raw.totalListenMs : 0;
-          knownFriendTracks = new Map(
-            Array.isArray(raw.knownFriendTracks)
-              ? raw.knownFriendTracks.filter(entry =>
-                Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string')
-              : []
-          );
         }
         return raw;
       })
@@ -43,10 +33,8 @@ async function persistRuntime() {
   try {
     await setStoredSession(RUNTIME_KEY, {
       lastTrackId,
-      lastFriendPoll,
       lastFocusRemindAt,
-      totalListenMs,
-      knownFriendTracks: [...knownFriendTracks.entries()]
+      totalListenMs
     });
   } catch {}
 }
@@ -54,7 +42,11 @@ async function persistRuntime() {
 export function loadSettings() {
   settingsPromise = (async () => {
     const stored = await chrome.storage.local.get('notifSettings');
-    if (stored.notifSettings) enabled = { ...enabled, ...stored.notifSettings };
+    if (stored.notifSettings) {
+      const { liked, focus, friends } = stored.notifSettings;
+      enabled = { liked: liked ?? true, focus: focus ?? true };
+      if (friends !== undefined) await chrome.storage.local.set({ notifSettings: enabled });
+    }
     return enabled;
   })();
   return settingsPromise;
@@ -69,7 +61,7 @@ function ensureSettings() {
 
 export async function saveSettings(settings) {
   await ensureSettings();   // merge into loaded values, never stale defaults
-  enabled = { ...enabled, ...settings };
+  enabled = { liked: settings.liked ?? enabled.liked, focus: settings.focus ?? enabled.focus };
   await chrome.storage.local.set({ notifSettings: enabled });
   settingsPromise = Promise.resolve(enabled);
 }
@@ -84,10 +76,9 @@ export async function getSettingsAsync() {
 }
 
 export async function resetSession() {
+  revision++;
   await loadRuntime();
   lastTrackId = null;
-  lastFriendPoll = 0;
-  knownFriendTracks = new Map();
   lastFocusRemindAt = 0;
   totalListenMs = 0;
   for (const timer of notificationTimers.values()) clearTimeout(timer);
@@ -95,33 +86,33 @@ export async function resetSession() {
   await removeSession(RUNTIME_KEY);
 }
 
-export async function onTrackChange(track) {
+export async function onTrackChange(track, sessionId) {
+  const started = revision;
   await Promise.all([loadRuntime(), ensureSettings()]);
-  if (!track?.id || track.id === lastTrackId) return;
+  if (started !== revision || !track?.id || track.id === lastTrackId) return;
   lastTrackId = track.id;
   await persistRuntime();
 
-  if (!enabled.liked) return;
+  if (started !== revision || !enabled.liked) return;
 
   try {
-    const saved = await spotify.checkSavedTracks([track.id]);
-    if (saved?.[0]) {
+    const saved = await spotify.checkSavedTracks([track.id], sessionId);
+    if (started === revision && saved?.[0]) {
       notify('liked-song', 'Liked Song Playing', `${track.name} — ${track.artists?.map(a => a.name).join(', ') || ''}`, track.album?.images?.[1]?.url);
     }
   } catch {}
 }
 
-export async function onPollTick(isPlaying, listenMs, getFriendActivity = null) {
+export async function onPollTick(isPlaying, listenMs) {
+  const started = revision;
   await Promise.all([loadRuntime(), ensureSettings()]);
+  if (started !== revision) return;
   totalListenMs = listenMs;
 
   if (isPlaying && enabled.focus) {
     checkFocusReminder();
   }
 
-  if (enabled.friends) {
-    await checkFriendActivity(getFriendActivity);
-  }
   await persistRuntime();
 }
 
@@ -135,34 +126,6 @@ function checkFocusReminder() {
     const h = hours === 1 ? '1 hour' : `${hours} hours`;
     notify('focus-remind', 'Focus Reminder', `You've been listening for ${h}. Time for a break?`);
   }
-}
-
-async function checkFriendActivity(getFriendActivity) {
-  const now = Date.now();
-  if (now - lastFriendPoll < FRIEND_POLL_MS) return;
-  lastFriendPoll = now;
-
-  try {
-    const fetchFriends = getFriendActivity || (() => buddylist.getFriendActivity({ allowMint: false }));
-    const friends = await fetchFriends();
-
-    for (const f of friends) {
-      const key = f.user.uri || f.user.name;
-      const prev = knownFriendTracks.get(key);
-      const current = f.track.uri || f.track.name;
-
-      if (prev && prev !== current) {
-        notify(
-          `friend-${key}`,
-          `${f.user.name} is listening`,
-          `${f.track.name}${f.track.artist ? ' — ' + f.track.artist : ''}`,
-          f.track.image || f.user.image
-        );
-      }
-
-      knownFriendTracks.set(key, current);
-    }
-  } catch {}
 }
 
 function notify(id, title, message, iconUrl) {

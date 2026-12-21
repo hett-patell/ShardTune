@@ -39,10 +39,14 @@
           <svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#refresh"></use></svg>
           Refresh
         </button>
-        <button id="share-btn" class="dash-btn">Share Card</button>
+        <button id="share-btn" class="dash-btn" aria-haspopup="dialog">Share Card</button>
         <button id="export-json-btn" class="dash-btn">Export JSON</button>
       </div>
       <p id="api-warning" class="api-warning hidden" role="status"></p>
+      <div id="playback-hold" class="api-warning hidden">
+        <p id="playback-hold-message" role="status"></p>
+        <button id="retry-playback" class="dash-btn" aria-describedby="playback-hold-message">Retry playback polling</button>
+      </div>
 
     <!-- Hero -->
     <div class="hero">
@@ -161,28 +165,6 @@
         <div id="listen-log" class="log-list list-scroll"></div>
       </div>
 
-      <!-- Friends -->
-      <div class="panel span-2">
-        <div class="panel-head">
-          <h2 class="panel-title">Friend Activity</h2>
-          <button id="friends-refresh" class="panel-action dash-btn" aria-label="Refresh friend activity"><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#refresh"></use></svg></button>
-        </div>
-        <div id="friends-list" class="list-scroll">
-          <div class="empty-panel">Loading...</div>
-        </div>
-      </div>
-
-      <!-- Vibe Sync -->
-      <div class="panel span-2">
-        <div class="panel-head">
-          <h2 class="panel-title">Vibe Sync</h2>
-          <button id="vibe-refresh" class="panel-action dash-btn" aria-label="Refresh Vibe Sync"><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#refresh"></use></svg></button>
-        </div>
-        <div id="vibe-sync">
-          <div class="empty-panel">Loading...</div>
-        </div>
-      </div>
-
       <!-- Music Memory -->
       <div class="panel span-2">
         <div class="panel-head">
@@ -226,14 +208,17 @@
     </div>
 
     <!-- Share Preview -->
-    <div id="share-preview" class="share-preview">
-      <canvas id="share-canvas" width="600" height="340"></canvas>
-      <div class="share-actions">
-        <button id="share-copy" class="dash-btn">Copy to clipboard</button>
-        <button id="share-download" class="dash-btn">Download PNG</button>
-        <button id="share-close" class="dash-btn">Close</button>
+    <dialog id="share-preview" class="share-preview" aria-labelledby="share-title">
+      <div class="share-content">
+        <h2 id="share-title" class="panel-title">Share Card</h2>
+        <canvas id="share-canvas" width="600" height="340" role="img" aria-label="ShardTune card with current track and listening stats"></canvas>
+        <form method="dialog" class="share-actions">
+          <button id="share-copy" class="dash-btn" type="button">Copy to clipboard</button>
+          <button id="share-download" class="dash-btn" type="button">Download PNG</button>
+          <button class="dash-btn" autofocus>Close</button>
+        </form>
       </div>
-    </div>
+    </dialog>
 
     </div>
   </main>

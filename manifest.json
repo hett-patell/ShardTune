@@ -5,7 +5,7 @@
   "description": "Spotify desk controller + listening analytics",
   "permissions": ["storage", "alarms", "tabs", "notifications", "webNavigation"],
   "host_permissions": [
-    "https://*.spotify.com/*",
+    "https://api.spotify.com/*",
     "https://accounts.spotify.com/*",
     "https://api.github.com/*"
   ],
@@ -29,19 +29,6 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "content_scripts": [
-    {
-      "matches": ["https://open.spotify.com/*"],
-      "js": ["content/token-bridge.js"],
-      "run_at": "document_start"
-    },
-    {
-      "matches": ["https://open.spotify.com/*"],
-      "js": ["content/token-grabber.js"],
-      "run_at": "document_start",
-      "world": "MAIN"
-    }
-  ],
   "commands": {
     "toggle-playback": {
       "suggested_key": { "default": "Alt+Shift+P" },
