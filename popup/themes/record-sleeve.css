@@ -9,7 +9,7 @@
   --mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
   line-height:1.4;
 }
-:root[data-theme="record-sleeve"] #player-screen {container:sleeve-popup / inline-size}
+:root[data-theme="record-sleeve"] #player-screen {container:sleeve-popup / inline-size;width:100%;min-width:0}
 :root[data-theme="record-sleeve"] #sheet::backdrop {background:#392a1e65}
 :root[data-theme="record-sleeve"] .app-bar,
 :root[data-theme="record-sleeve"] .sheet-bar {

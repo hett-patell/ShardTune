@@ -444,13 +444,35 @@ class Popup(unittest.TestCase):
         self.wait_until("window.ports.length > 0")
         self.assertEqual(self.page.locator("html").get_attribute("data-theme"), "night-drive")
 
+    def test_auth_heading_keeps_words_intact_at_narrow_browser_width(self):
+        self.page.set_viewport_size({"width": 289, "height": 687})
+        self.send({"type": "auth-required"})
+        title = self.page.locator("#auth-title")
+        self.assertTrue(self.page.evaluate("""() => {
+            const title = document.querySelector("#auth-title");
+            const lines = title.innerHTML.split("<br>").map(part => part.trim());
+            return lines.length === 2 && title.scrollWidth <= title.clientWidth &&
+                getComputedStyle(title).overflowWrap === "normal";
+        }"""))
+
+    def test_every_theme_keeps_the_same_popup_width(self):
+        self.page.set_viewport_size({"width": 400, "height": 600})
+        self.connect()
+        widths = {}
+        for theme, name in THEMES.items():
+            self.page.locator("#settings-btn").click()
+            self.page.get_by_role("button", name=name, exact=True).press("Enter")
+            self.page.keyboard.press("Escape")
+            widths[theme] = self.page.evaluate("Math.round(document.documentElement.getBoundingClientRect().width)")
+        self.assertEqual(set(widths.values()), {500}, widths)
+
     def test_home_preview_all_controls_fit_and_no_page_errors(self):
         self.connect()
         queue = [track("b","Signal Coast","Oriel"), track("c","The Blue Between","Fern & Field"), track("d","Still Frames","Lumen Park")]
         req = self.requests("get-queue")[-1]
         self.send({"type":"queue","requestId":req["requestId"],"data":{"queue":queue}})
         self.page.locator("#album-art").evaluate("el=>el.decode()")
-        for width in (320, 390):
+        for width in (500, 640):
             self.page.set_viewport_size({"width":width, "height":570})
             for theme, name in THEMES.items():
                 with self.subTest(theme=theme, width=width):

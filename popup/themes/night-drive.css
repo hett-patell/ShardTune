@@ -115,6 +115,14 @@
 :root[data-theme="night-drive"] .setting + .setting { border-color:var(--rule); }
 :root[data-theme="night-drive"] .themes button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
 :root[data-theme="night-drive"] .sheet-body .hint { color:var(--muted); }
+@media (max-width:355px) {
+  :root[data-theme="night-drive"] .hero { grid-template-columns:90px minmax(0,1fr); column-gap:10px; }
+  :root[data-theme="night-drive"] .art-frame { width:74px; height:74px; }
+  :root[data-theme="night-drive"] .art-frame::before { width:68px; height:68px; left:20px; }
+  :root[data-theme="night-drive"] .meta h1 { font-size:25px; }
+  :root[data-theme="night-drive"] .player, :root[data-theme="night-drive"] .queue { padding-left:12px; padding-right:12px; }
+  :root[data-theme="night-drive"] .transport { gap:8px; }
+}
 :root[data-theme="night-drive"] kbd {
   font:10.5px/1.5 var(--mono); padding:1px 5px; border:1px solid var(--line);
   border-radius:3px; background:var(--surface); color:var(--muted);
@@ -124,11 +132,3 @@
   outline:2px solid var(--accent); outline-offset:3px;
 }
 :root[data-theme="night-drive"] button:disabled { opacity:.48; }
-@media (max-width:355px) {
-  :root[data-theme="night-drive"] .hero { grid-template-columns:90px minmax(0,1fr); column-gap:10px; }
-  :root[data-theme="night-drive"] .art-frame { width:74px; height:74px; }
-  :root[data-theme="night-drive"] .art-frame::before { width:68px; height:68px; left:20px; }
-  :root[data-theme="night-drive"] .meta h1 { font-size:25px; }
-  :root[data-theme="night-drive"] .player, :root[data-theme="night-drive"] .queue { padding-left:12px; padding-right:12px; }
-  :root[data-theme="night-drive"] .transport { gap:8px; }
-}

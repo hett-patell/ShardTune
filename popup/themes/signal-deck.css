@@ -23,7 +23,7 @@
   --radius: 4px;
   line-height: 1.4;
 }
-:root[data-theme="signal-deck"] #player-screen { container: sd-popup / inline-size; }
+:root[data-theme="signal-deck"] #player-screen { container: sd-popup / inline-size; width:100%; min-width:0; }
 :root[data-theme="signal-deck"] #sheet::backdrop { background: #101615d6; }
 
 /* A single-colored fascia; the wordmark is the only italic on the panel. */
