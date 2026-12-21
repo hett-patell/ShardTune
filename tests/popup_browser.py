@@ -27,7 +27,8 @@ FIXTURE = """(() => {
   // Keep only the mock extension's settings across navigations in this isolated browser context.
   const values = JSON.parse(localStorage.getItem('shardtune-test-storage') || '{}');
   window.ports = []; window.sent = [];
-  c.runtime = { getManifest: () => ({version:'1.4.0'}), connect: ({name}) => {
+  window.openedTabs = [];
+  c.runtime = { getURL: path => 'chrome-extension://' + 'a'.repeat(32) + '/' + path, getManifest: () => ({version:'1.4.0'}), connect: ({name}) => {
     const p = { name, onMessage:events(), onDisconnect:events(), postMessage:m => window.sent.push(m),
       disconnect() { this.onDisconnect.fire(); } }; window.ports.push(p); return p;
   }};
@@ -41,7 +42,7 @@ FIXTURE = """(() => {
     set(v, cb) { Object.assign(values,v); localStorage.setItem('shardtune-test-storage', JSON.stringify(values)); cb?.(); return Promise.resolve(); }
   }};
   c.commands = {getAll(cb) { cb?.([]); return Promise.resolve([]); }};
-  c.tabs = {create(){}};
+  c.tabs = {async create({url}){ window.openedTabs.push(url); }};
   window.reply = msg => window.ports.at(-1).onMessage.fire(msg);
 })();"""
 
@@ -454,6 +455,19 @@ class Popup(unittest.TestCase):
             return lines.length === 2 && title.scrollWidth <= title.clientWidth &&
                 getComputedStyle(title).overflowWrap === "normal";
         }"""))
+
+    def test_opens_the_packaged_dashboard_from_the_popup(self):
+        self.send({"type": "auth-success"})
+        self.send(playing(track("a", "Long Way Home")))
+        self.page.get_by_role("button", name="Open dashboard", exact=True).click()
+        self.assertEqual(self.page.evaluate("window.openedTabs"),
+                         ["chrome-extension://" + "a" * 32 + "/dashboard/dashboard.html"])
+
+    def test_dashboard_is_available_before_spotify_sign_in(self):
+        self.send({"type": "auth-required"})
+        self.page.get_by_role("button", name="Open dashboard", exact=True).click()
+        self.assertEqual(self.page.evaluate("window.openedTabs"),
+                         ["chrome-extension://" + "a" * 32 + "/dashboard/dashboard.html"])
 
     def test_every_theme_keeps_the_same_popup_width(self):
         self.page.set_viewport_size({"width": 400, "height": 600})

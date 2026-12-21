@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en" data-theme="default">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · ShardTune</title>
+  <link rel="icon" href="../icons/icon-48.png">
+  <link rel="stylesheet" href="../popup/popup.css">
+  <link rel="stylesheet" href="../popup/themes/signal-deck.css">
+  <link rel="stylesheet" href="../popup/themes/record-sleeve.css">
+  <link rel="stylesheet" href="../popup/themes/night-drive.css">
+  <link rel="stylesheet" href="dashboard.css">
+  <script type="module" src="dashboard.js"></script>
+</head>
+<body>
+  <main class="dash-wrap">
+    <header class="dash-header">
+      <div class="masthead">
+        <span class="mast-brand"><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#brand"></use></svg> ShardTune</span>
+        <h1>Dashboard</h1>
+      </div>
+      <a class="spotify-credit" href="https://open.spotify.com/" target="_blank" rel="noopener noreferrer" aria-label="Open Spotify">
+        <img class="spotify-white" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="spotify-black" src="../icons/spotify-logo-black.svg" alt="Spotify">
+        <svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#arrow"></use></svg>
+      </a>
+    </header>
+
+    <section class="panel now-panel" aria-labelledby="now-heading">
+      <div class="panel-head"><h2 id="now-heading" class="kicker">Now playing</h2>
+        <button type="button" id="refresh-state" class="dash-button"><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#refresh"></use></svg> Refresh playback</button>
+      </div>
+      <div class="now-body">
+        <div class="now-info">
+          <div class="sleeve"><a id="art-link" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true" hidden><img id="cover" alt="" referrerpolicy="no-referrer"></a>
+            <svg id="art-placeholder" aria-hidden="true" class="glyph"><use href="../popup/ui.svg#note"></use></svg>
+          </div>
+          <div class="now-copy">
+            <div id="playback-mode" class="mode">Connecting</div>
+            <h3 id="song-title">Checking playback…</h3>
+            <p id="byline"></p><p id="release"></p>
+          </div>
+        </div>
+        <div class="player-deck">
+          <div class="position"><input type="range" id="seek" aria-label="Seek position" min="0" max="1" step="1000" value="0" disabled>
+            <div class="clock"><span id="elapsed">–:––</span><span id="duration">–:––</span></div>
+          </div>
+          <div class="dash-transport" role="group" aria-label="Playback controls">
+            <button type="button" id="previous" class="disc" title="Previous track" aria-label="Previous track" disabled><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#previous"></use></svg></button>
+            <button type="button" id="play" class="disc play-disc" title="Play" aria-label="Play" disabled><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#play"></use></svg></button>
+            <button type="button" id="next" class="disc" title="Next track" aria-label="Next track" disabled><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#next"></use></svg></button>
+          </div>
+          <p class="output" id="device-output" hidden><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#device"></use></svg><span id="device-name"></span></p>
+        </div>
+      </div>
+      <div class="player-note" id="player-note"><p id="player-status" role="status">Checking your Spotify connection…</p>
+        <a id="setup-link" class="inline-link" href="../popup/popup.html" hidden>Open ShardTune setup</a></div>
+      <p id="action-feedback" class="player-note" role="status" hidden></p>
+    </section>
+
+    <div class="bento">
+      <section class="panel queue-panel" aria-labelledby="queue-heading">
+        <div class="panel-head"><div><p class="kicker">Up next</p><h2 id="queue-heading">Queue</h2></div>
+          <button type="button" id="load-queue" class="dash-button" disabled>Load queue</button></div>
+        <p id="queue-note" class="panel-note" role="status">Load your queue to see what’s next.</p>
+        <ol id="queue-rows" class="dash-list" aria-label="Queued items"></ol>
+      </section>
+      <section class="panel devices-panel" aria-labelledby="devices-heading">
+        <div class="panel-head"><div><p class="kicker">Spotify Connect</p><h2 id="devices-heading">Devices</h2></div>
+          <button type="button" id="load-devices" class="dash-button" disabled>Load devices</button></div>
+        <p id="device-note" class="panel-note" role="status">Load devices to choose where Spotify plays.</p>
+        <ul id="device-rows" class="dash-list" aria-label="Spotify devices"></ul>
+      </section>
+      <section id="friends" class="panel friends-panel" aria-labelledby="friends-heading">
+        <p class="kicker">Listening activity</p><h2 id="friends-heading">Friend Status</h2>
+        <p class="panel-note">Spotify Personal doesn’t give apps a friends’ listening feed. You can see activity your friends share in Spotify itself.</p>
+        <a class="inline-link" href="https://support.spotify.com/us/article/listening-activity/" target="_blank" rel="noopener noreferrer">How to view live activity in Spotify <svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#arrow"></use></svg></a>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

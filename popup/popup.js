@@ -270,6 +270,15 @@ for (const button of themeButtons) button.addEventListener('click', () => {
   chrome.storage.local.set({theme:button.dataset.themeValue});
 });
 text('s-about-ver','v'+chrome.runtime.getManifest().version);
+async function openDashboard() {
+  try {
+    await chrome.tabs.create({url:chrome.runtime.getURL('dashboard/dashboard.html')});
+  } catch {
+    flash('Could not open the dashboard.');
+  }
+}
+$('dashboard-btn').addEventListener('click', openDashboard);
+$('dashboard-auth-btn').addEventListener('click', openDashboard);
 $('settings-btn').addEventListener('click', () => {
   openSheet('settings','Settings',$('settings-btn'));
   chrome.commands.getAll(commands => {

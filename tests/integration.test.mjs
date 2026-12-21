@@ -31,6 +31,29 @@ test('one hour with the popup closed: zero Spotify fetches, even when the access
   assert.equal(h.tabs.length, 0);
 });
 
+test('visible dashboard and popup share playback reads, and disconnecting the last view stops them', async t => {
+  const first = deferred();
+  const h = await boot(t, () => h.calls.length === 1 ? first.promise : ok(trackState));
+  const popup = await h.open();
+  const dashboard = await h.open('shardtune-popup', 'dashboard/dashboard.html');
+  const popupRead = popup.launch({ action:'get-state', requestId:'popup' });
+  const dashboardRead = dashboard.launch({ action:'get-state', requestId:'dashboard' });
+  await settle();
+  assert.deepEqual(h.calls.map(route), [playerRoute]);
+  first.resolve(ok(trackState));
+  await Promise.all([popupRead, dashboardRead]);
+  for (const [view, id] of [[popup,'popup'], [dashboard,'dashboard']]) {
+    assert.ok(view.messages.some(m => m.type === 'state' && m.requestId === id));
+  }
+  await popup.close();
+  await h.advance(15_000);
+  assert.deepEqual(h.calls.map(route), [playerRoute, playerRoute]);
+  assert.equal(dashboard.messages.filter(m => m.type === 'state').length, 2);
+  await dashboard.close();
+  await h.elapse(60_000);
+  assert.equal(h.calls.length, 2);
+});
+
 test('visible playback: forbidden, service failure and malformed success are errors, not idle or logout', async t => {
   const responses = [
     ok(trackState), err(403, 'Restricted by Spotify', 'PREMIUM_REQUIRED'),

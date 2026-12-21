@@ -1,0 +1,67 @@
+/* The popup owns the shared theme tokens. This document is a normal, fluid tab. */
+html,body {width:100%; min-height:100%}
+body {font:15px/1.5 var(--font); background:var(--bg); color:var(--ink)}
+.dash-wrap {max-width:1280px; margin:0 auto; padding:clamp(16px,3.3vw,44px);}
+.dash-header,.masthead,.mast-brand,.spotify-credit,.panel-head,.dash-button,.dash-transport,.output,.inline-link {display:flex;align-items:center}
+.dash-header {justify-content:space-between; gap:15px; padding:0 0 18px; margin-bottom:clamp(16px,2vw,27px); border-bottom:1px solid var(--line)}
+.masthead {gap:clamp(9px,1.5vw,20px);flex-wrap:wrap}
+.mast-brand {gap:7px; font-weight:800; font-size:clamp(16px,2vw,22px); letter-spacing:-.055em}
+.glyph {display:block;width:18px;height:18px; flex:none;pointer-events:none}
+.mast-brand .glyph {color:var(--accent);width:26px;height:26px}
+.masthead h1 {margin:0; padding-left:clamp(9px,1.5vw,20px); border-left:1px solid var(--line); font:550 clamp(14px,2vw,20px)/1.3 var(--display); letter-spacing:-.025em; color:var(--muted)}
+.spotify-credit {padding:8px 0 8px 8px;gap:7px;text-decoration:none;color:var(--muted)}
+.spotify-credit img {width:78px;height:auto;display:block}
+.spotify-credit .glyph,.inline-link .glyph {width:14px;height:14px}
+.spotify-credit .spotify-black,:is([data-theme="editorial-light"],[data-theme="record-sleeve"]) .spotify-white {display:none}
+:is([data-theme="editorial-light"],[data-theme="record-sleeve"]) .spotify-black {display:block}
+.panel {min-width:0;padding:clamp(18px,2.4vw,32px);border:1px solid var(--line);border-radius:var(--radius);background:var(--surface)}
+.panel-head {justify-content:space-between;gap:12px;flex-wrap:wrap}
+.kicker {font:650 11px/1.35 var(--mono);text-transform:uppercase;letter-spacing:.13em;color:var(--muted)}
+.panel h2:not(.kicker) {font:650 clamp(24px,2.7vw,32px)/1.2 var(--display);letter-spacing:-.045em;margin-top:4px}
+.dash-button {justify-content:center;gap:7px;min-height:36px;padding:6px 13px;font-size:13px;font-weight:630;line-height:1.3;border:1px solid var(--line);border-radius:var(--radius);color:var(--ink);background:var(--bg)}
+.dash-button .glyph {width:14px;height:14px}
+.dash-button:disabled {opacity:.56}
+.now-panel {border-top:3px solid var(--accent)}
+.now-body {display:grid;grid-template-columns:minmax(0,1.45fr) minmax(230px,.75fr);gap:clamp(22px,4vw,55px);align-items:center;margin-top:22px}
+.now-info {min-width:0;display:grid;grid-template-columns:120px minmax(0,1fr);gap:clamp(15px,2.2vw,28px);align-items:center}
+.sleeve {width:120px;aspect-ratio:1;display:grid;place-items:center;background:var(--inset);outline:1px solid var(--line);border-radius:2px}
+.sleeve a,.sleeve img {width:100%;height:100%;display:block}
+.sleeve img {object-fit:contain}
+.sleeve .glyph {width:34px;height:34px;color:var(--dim)}
+.now-copy {min-width:0;overflow-wrap:anywhere}
+.mode {display:inline-flex;align-items:center;gap:7px;font:650 11px/1.4 var(--mono);letter-spacing:.075em;text-transform:uppercase;color:var(--muted)}
+.mode:before {content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.mode[data-playing="true"] {color:var(--accent)}
+#song-title {font:650 clamp(26px,3.4vw,48px)/1.08 var(--display);letter-spacing:-.052em;margin:6px 0;color:var(--ink)}
+#song-title a,.now-copy p a,.dash-list a {text-decoration:none}
+#song-title a:hover,.now-copy p a:hover,.dash-list a:hover,.inline-link:hover {text-decoration:underline}
+#byline {font-size:15px;color:var(--ink)}
+#release {font-size:13px;color:var(--muted);margin-top:2px}
+.player-deck {min-width:0;padding-left:clamp(18px,2.2vw,32px);border-left:1px solid var(--line)}
+.clock {display:flex;justify-content:space-between;color:var(--muted);font:12px var(--mono);font-variant-numeric:tabular-nums}
+.dash-transport {gap:15px;justify-content:center;margin-top:10px}
+.disc {display:grid;place-items:center;width:40px;height:40px;padding:0;border-radius:50%;color:var(--ink)}
+.play-disc {width:46px;height:46px;background:var(--accent);color:var(--on-accent)}
+.play-disc:not(:disabled):hover {background:var(--accent);box-shadow:0 0 0 2px var(--line)}
+.play-disc .glyph {width:22px;height:22px}
+.output {gap:6px;justify-content:center;margin-top:10px;font-size:12px;color:var(--muted);overflow-wrap:anywhere;text-align:center}
+.output .glyph {width:14px;height:14px;color:var(--accent)}
+.player-note {padding-top:12px;margin-top:15px;border-top:1px solid var(--line);color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+.player-note .inline-link {margin-top:4px}
+.bento {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:clamp(12px,1.6vw,22px);margin-top:clamp(12px,1.6vw,22px);align-items:stretch}
+.queue-panel {grid-row:span 2}
+.panel-note {margin-top:14px;color:var(--muted);font-size:14px;line-height:1.5;overflow-wrap:anywhere}
+.dash-list {list-style:none;padding:0;margin:0}
+.dash-list:not(:empty) {border-top:1px solid var(--line);margin-top:16px}
+.dash-list li {display:flex;align-items:center;gap:12px;padding:11px 0;min-width:0;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.dash-list li:last-child {border:0}
+.entry-index,.entry-end {flex:none;font:12px var(--mono);font-variant-numeric:tabular-nums;color:var(--muted)}
+.entry-info {flex:1;min-width:0;display:grid;gap:2px}
+.entry-title {font-weight:620;line-height:1.3}
+.entry-detail {font-size:13px;color:var(--muted)}
+.dash-list .dash-button {max-width:40%;overflow-wrap:anywhere}
+.inline-link {display:inline-flex;gap:5px;color:var(--accent);text-underline-offset:3px;font-weight:620;font-size:14px}
+.friends-panel .inline-link {margin-top:13px}
+@media(max-width:800px){.now-body{grid-template-columns:minmax(0,1fr) minmax(190px,.65fr);gap:18px}.now-info{grid-template-columns:88px minmax(0,1fr)}.sleeve{width:88px}}
+@media(max-width:660px){.bento,.now-body{grid-template-columns:minmax(0,1fr)}.queue-panel{grid-row:auto}.player-deck{border-left:0;border-top:1px solid var(--line);padding:12px 0 0}.output{margin-top:7px}.dash-header{padding-bottom:12px}.mast-brand .glyph{width:21px;height:21px}.spotify-credit .glyph{display:none}.spotify-credit img{width:70px}.now-body{margin-top:18px}.dash-list li{gap:8px}.dash-button{padding:6px 9px}.kicker{font-size:10px}}
+@media(max-width:360px){.dash-wrap{padding:12px}.panel{padding:15px}.masthead{gap:6px}.masthead h1{padding-left:6px}.now-info{grid-template-columns:70px minmax(0,1fr);gap:12px}.sleeve{width:70px}}

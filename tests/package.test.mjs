@@ -26,10 +26,11 @@ test('network access is limited to Spotify OAuth/API and the manual release chec
     ['https://accounts.spotify.com/*', 'https://api.github.com/*', 'https://api.spotify.com/*']);
 });
 
-test('the old dashboard and analytics cannot be loaded by a bookmarked extension URL', () => {
-  for (const resource of [
-    'dashboard/dashboard.html', 'dashboard/dashboard.js', 'utils/analytics.js', 'utils/notifications.js',
-  ]) {
+test('the bookmarked dashboard is packaged without reintroducing retired analytics', () => {
+  for (const resource of ['dashboard/dashboard.html', 'dashboard/dashboard.js', 'dashboard/dashboard.css']) {
+    assert.ok(existsSync(new URL(resource, root)), `missing dashboard resource: ${resource}`);
+  }
+  for (const resource of ['utils/analytics.js', 'utils/notifications.js']) {
     assert.equal(existsSync(new URL(resource, root)), false, `still packaged: ${resource}`);
   }
 });

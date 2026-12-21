@@ -188,13 +188,20 @@ def run():
             assert not unexpected and not worker.evaluate('fixture.unexpected'), (unexpected,worker.evaluate('fixture.unexpected'))
             assert not js_errors and not console_errors, (js_errors,console_errors)
             assert page.evaluate('globalThis.cspReports') == []
-            # A bookmark/typed path inside the extension is a stronger check than hiding the nav button.
-            assert page.evaluate("""async()=>{try{return (await fetch(chrome.runtime.getURL('dashboard/dashboard.html'))).ok}
-                catch{return false}}""") is False
+            # Launch the real extension route using the same control as the toolbar popup.
+            with ctx.expect_page() as launched:
+                page.get_by_role('button', name='Open dashboard', exact=True).click()
+            dashboard = launched.value
+            dashboard.wait_for_url('**/dashboard/dashboard.html')
+            expect(dashboard.get_by_role('heading', name='Friend Status', exact=True)).to_be_visible()
+            expect(dashboard.get_by_text('Mock Signal', exact=True).first).to_be_visible()
+            assert dashboard.evaluate('globalThis.cspReports') == []
+            assert not unexpected and not worker.evaluate('fixture.unexpected')
+            dashboard.close()
             page.close()
             alarms = worker.evaluate("chrome.alarms.getAll().then(list=>list.map(x=>x.name))")
             assert 'shardtune-poll' not in alarms, alarms
-            print('PASS legacy data retained, retired URL absent, no passive poll alarm, no unexpected network/CSP/popup console errors')
+            print('PASS legacy data retained, dashboard opens at the original URL, no passive poll alarm, no unexpected network/CSP/popup console errors')
         finally:
             ctx.close()
 

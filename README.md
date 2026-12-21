@@ -92,7 +92,8 @@ popup  <──messages──>  MV3 service worker  <──Web API──>  Spotif
 
 - **Sign-in**: OAuth 2.0 Authorization Code with PKCE and a loopback redirect. Credentials are stored by the extension on this browser profile.
 - **Spotify Personal**: the player and playlist item reads request both tracks and episodes. Standalone playback commands accept tracks; standalone episodes link to Spotify. See the [December 2026 Web API changelog](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026).
-- **Playback refresh**: the popup follows playback while it is open. Keyboard shortcuts and the sleep timer can still act when it is closed.
+- **Dashboard**: select **Open dashboard** in the popup header to open the full-page player, queue, and devices. The popup and dashboard share playback requests while visible. The **Friend Status** panel links to Spotify’s instructions for viewing Listening Activity; the Personal API does not expose friends’ live playback.
+- **Playback refresh**: visible controller windows follow playback. Keyboard shortcuts and the sleep timer can still act with no controller window open.
 - **Privacy**: the extension sends authorization and playback requests to Spotify, and may check GitHub for updates. There is no ShardTune telemetry backend. The retired Friend Activity and derived listening analytics no longer run; updating does not automatically erase previously saved local data.
 
 ## Development checks

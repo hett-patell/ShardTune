@@ -48,3 +48,7 @@ test('Appearance offers the seven named themes as accessible toggle buttons', ()
     ['terminal', 'Terminal'], ['signal-deck', 'Signal Deck'], ['record-sleeve', 'Record Sleeve'], ['night-drive', 'Night Drive'],
   ]);
 });
+
+test('the popup exposes a named dashboard launch control in its player header', () => {
+  assert.ok(/<button id="dashboard-btn"[^>]*aria-label="Open dashboard"/.test(html));
+});

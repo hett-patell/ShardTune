@@ -115,9 +115,9 @@ export async function boot(t, respond = () => ok(trackState), values = {}) {
     await settle();
   }
   await loadWorker();
-  async function open(name = 'shardtune-popup') {
+  async function open(name = 'shardtune-popup', page = 'popup/popup.html') {
     const messages = [];
-    const port = {name, sender:{id:chrome.runtime.id,url:chrome.runtime.getURL('popup/popup.html')},
+    const port = {name, sender:{id:chrome.runtime.id,url:chrome.runtime.getURL(page)},
       onMessage:event(),onDisconnect:event(),postMessage:m=>messages.push(structuredClone(m)),
       disconnect:()=>port.onDisconnect.emit()};
     await chrome.runtime.onConnect.emit(port);
