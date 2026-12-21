@@ -24,7 +24,7 @@ function correlation(msg) {
 }
 function details(err) {
   const fields = {};
-  for (const key of ['code','status','reason','quotaScope','quotaFeature','retryAt','retryAfterMs']) {
+  for (const key of ['code','status','reason','limitScope','quotaScope','quotaFeature','retryAt','retryAfterMs']) {
     if (err?.[key] != null) fields[key] = err[key];
   }
   return fields;
@@ -50,6 +50,9 @@ function invalidate(key) {
   entry?.controller?.abort();
 }
 function forgetPort(port) {
+  // A deliberate command may already have taken effect. Let its first attempt
+  // finish, but do not renew and retry a rejected command for a vanished popup.
+  ports.get(port)?.commands.abort();
   ports.delete(port);
   for (const [key, entry] of cache) {
     if (entry.readers?.delete(port) && entry.readers.size === 0) invalidate(key);
@@ -63,7 +66,7 @@ function forgetPort(port) {
 }
 chrome.runtime.onConnect.addListener(port => {
   if (port.name !== POPUP) return;
-  ports.set(port, {subscribed:false, auth:null, requests:[]});
+  ports.set(port, {subscribed:false, auth:null, requests:[], commands:new AbortController()});
   port.onDisconnect.addListener(() => forgetPort(port));
   port.onMessage.addListener(msg => handleMessage(port, msg));
 });
@@ -78,7 +81,7 @@ function resetAccount() {
   for (const s of ports.values()) { s.auth = null; s.requests = []; }
 }
 
-// Only identical reads share a flight; writes are never combined or replayed.
+// Only identical reads share a flight; the worker never queues or combines writes.
 // Forgetting an entry also invalidates any response already in transit.
 async function cached(port, key, ttl, load, force = false) {
   const previous = cache.get(key);
@@ -133,14 +136,12 @@ function later(delay) {
   }, wait);
 }
 function observeLimit(err, playerRead = false) {
-  if (err?.reason === 'QUOTA_EXCEEDED') {
-    if (!playerRead) return; // one endpoint's quota doesn't stop the whole controller
-    if (err.quotaScope === 'player') {
-      manualHold = err;
-      cancelTimer(); // never retry a quota-exceeded playback read automatically
-    }
-    // A global Retry-After inherited from a different (or unknown legacy)
-    // endpoint is not evidence that the playback endpoint exhausted its quota.
+  // Only service-wide Web API throttling (or an ambiguous pre-upgrade gate)
+  // from another action may postpone a subscribed player's independent read.
+  if (!playerRead && err?.limitScope && !['web-api','legacy'].includes(err.limitScope)) return;
+  if (playerRead && err?.reason === 'QUOTA_EXCEEDED' && err.quotaScope === 'player' && err.limitScope === 'endpoint') {
+    manualHold = err;
+    cancelTimer(); // only a real player endpoint quota can latch playback
   }
   if (err?.retryAt || err?.retryAfterMs) {
     retryAt = Math.max(retryAt, err.retryAt || (Date.now() + err.retryAfterMs));
@@ -192,7 +193,7 @@ function poll() {
       rateStrikes = limited ? rateStrikes + 1 : 0;
       if (limited && rateStrikes >= 3) manualHold = err;
       stateMessage({type:'error',action:'get-state',data:err.message,...details(err),automaticPaused:!!manualHold});
-      if (manualHold || err.code === 'forbidden' || err.code === 'not_found') return;
+      if (manualHold || err.status === 403 || err.code === 'not_found') return;
       // For ordinary 429s resume only after Retry-After; transient failures
       // reduce the cadence. No timer or alarm is ever created with no popup.
       later(retryAt > Date.now() ? retryAt - Date.now() :
@@ -251,23 +252,37 @@ function errReply(port, msg, err) {
 }
 
 const transport = {
-  play:m => spotify.play(m.deviceId,m.uris,m.contextUri,m.offset),
-  'play-playlist':m => spotify.play(m.deviceId,undefined,m.contextUri),
-  pause:() => spotify.pause(), next:() => spotify.next(), previous:() => spotify.previous(),
-  seek:m => spotify.seek(m.positionMs), volume:m => spotify.setVolume(m.percent),
-  shuffle:m => spotify.setShuffle(m.state), repeat:m => spotify.setRepeat(m.mode),
-  transfer:m => spotify.transferPlayback(m.deviceId),
+  play:(m,s) => spotify.play(m.deviceId,m.uris,m.contextUri,m.offset,s),
+  'play-playlist':(m,s) => spotify.play(m.deviceId,undefined,m.contextUri,undefined,s),
+  pause:(_,s) => spotify.pause(s), next:(_,s) => spotify.next(s), previous:(_,s) => spotify.previous(s),
+  seek:(m,s) => spotify.seek(m.positionMs,s), volume:(m,s) => spotify.setVolume(m.percent,s),
+  shuffle:(m,s) => spotify.setShuffle(m.state,s), repeat:(m,s) => spotify.setRepeat(m.mode,s),
+  transfer:(m,s) => spotify.transferPlayback(m.deviceId,true,s),
 };
 
+// A newer explicit selection supersedes a rejected older one, even across
+// two open views. Additive commands such as skip and enqueue stay independent.
+const replaceableAttempts = new Map();
+const replaceableIntents = new Map([
+  ['seek','seek'], ['volume','volume'], ['shuffle','shuffle'], ['repeat','repeat'],
+  ['transfer','transfer'], ['play','playback'], ['play-playlist','playback'], ['pause','playback'],
+]);
 async function handleMessage(port, msg) {
   if (!ports.has(port) || typeof msg?.action !== 'string') return;
-  const account = epoch, corr = correlation(msg);
+  const account = epoch, corr = correlation(msg), retrySignal = ports.get(port).commands.signal;
   const reply = (type, data) => { if (account === epoch) post(port,{type,data,...corr}); };
   const read = async (type,key,ttl,fn) => reply(type,await cached(port,key,ttl,fn,msg.force === true));
+  const intent = replaceableIntents.get(msg.action);
+  let attempt;
   try {
     if (Object.hasOwn(transport,msg.action)) {
-      await transport[msg.action](msg);
-      if (account === epoch) afterTransport(msg.action);
+      if (intent) {
+        replaceableAttempts.get(intent)?.abort();
+        attempt = new AbortController();
+        replaceableAttempts.set(intent, attempt);
+      }
+      await transport[msg.action](msg, attempt ? AbortSignal.any([retrySignal, attempt.signal]) : retrySignal);
+      if (account === epoch && !attempt?.signal.aborted) afterTransport(msg.action);
       return;
     }
     switch (msg.action) {
@@ -282,7 +297,7 @@ async function handleMessage(port, msg) {
         if (authInProgress) return;
         authInProgress = true;
         try { await spotify.authenticate(); }
-        catch (err) { if (account === epoch && err !== reportedAuthError) broadcast({type:'auth-error',data:err.message,...details(err)}); }
+        catch (err) { if (account === epoch && err.code !== 'auth_superseded' && err !== reportedAuthError) broadcast({type:'auth-error',data:err.message,...details(err)}); }
         finally { authInProgress = false; reportedAuthError = null; }
         return;
       }
@@ -299,8 +314,6 @@ async function handleMessage(port, msg) {
         return await read('queue','queue',10_000,spotify.getQueue);
       case 'get-devices':
         return await read('devices','devices',15_000,spotify.getDevices);
-      case 'get-profile':
-        return await read('profile','profile',300_000,spotify.getUserProfile);
       case 'get-playlists': {
         const limit = msg.limit || 50;
         return await read('playlists','playlists:'+limit,120_000,async options=>requirePage(await spotify.getUserPlaylists(limit,options)));
@@ -322,7 +335,7 @@ async function handleMessage(port, msg) {
       }
       case 'toggle-save': {
         const {trackId,saved} = msg;
-        await (saved ? spotify.removeTrack(trackId) : spotify.saveTrack(trackId));
+        await (saved ? spotify.removeTrack(trackId,retrySignal) : spotify.saveTrack(trackId,retrySignal));
         if (account !== epoch) return;
         invalidate('saved:'+trackId);
         return reply('saved-status',{trackId,saved:!saved,toggled:true});
@@ -333,7 +346,7 @@ async function handleMessage(port, msg) {
           options=>spotify.search(query,types,limit,offset,options));
       }
       case 'add-to-queue':
-        await spotify.addToQueue(msg.uri,msg.deviceId);
+        await spotify.addToQueue(msg.uri,msg.deviceId,retrySignal);
         if (account !== epoch) return;
         invalidate('queue');
         return reply('queue-added',{uri:msg.uri});
@@ -342,7 +355,7 @@ async function handleMessage(port, msg) {
         if (!Number.isFinite(minutes) || minutes < 0 || minutes > 480) throw new Error('Choose a sleep time of up to 8 hours.');
         if (minutes === 0) { await cancelSleep(); return; }
         const expiresAt = Date.now() + minutes * 60_000;
-        const revision = ++sleepRevision;
+        const revision = reviseSleep();
         return await sequenceSleep(async () => {
           if (account !== epoch || revision !== sleepRevision) return;
           await chrome.alarms.create(SLEEP,{when:expiresAt});
@@ -355,7 +368,7 @@ async function handleMessage(port, msg) {
       case 'check-for-updates': return reply('update-info',await checkForUpdates());
     }
   } catch (err) {
-    if (account !== epoch || !ports.has(port)) return;
+    if (account !== epoch || !ports.has(port) || attempt?.signal.aborted) return;
     if (err === STALE) {
       // The account is unchanged, but a command or newer snapshot invalidated
       // the resource. Finish the original request without painting stale data.
@@ -365,6 +378,8 @@ async function handleMessage(port, msg) {
     observeLimit(err);
     errReply(port,msg,err);
     if (authError(err)) { resetAccount(); announceAuth(false,true); }
+  } finally {
+    if (attempt && replaceableAttempts.get(intent) === attempt) replaceableAttempts.delete(intent);
   }
 }
 
@@ -387,14 +402,18 @@ spotify.onAuthResult(async ({ok,error}) => {
 
 // Serialize the local alarm record (not the HTTP request). Advancing the
 // revision synchronously lets a newer arm/cancel revoke an older pending intent.
-let sleepUpdates = Promise.resolve(), sleepRevision = 0;
+let sleepUpdates = Promise.resolve(), sleepRevision = 0, sleepAttempt = null;
+function reviseSleep() {
+  sleepAttempt?.abort();
+  return ++sleepRevision;
+}
 function sequenceSleep(fn) {
   const operation = sleepUpdates.then(fn);
   sleepUpdates = operation.catch(() => {});
   return operation;
 }
 function cancelSleep() {
-  const revision = ++sleepRevision;
+  const revision = reviseSleep();
   return sequenceSleep(async () => {
     await chrome.alarms.clear(SLEEP);
     await storage.remove('sleepTimer');
@@ -415,14 +434,18 @@ chrome.alarms.onAlarm.addListener(async alarm => {
   // The popup may re-arm the timer, log out, or authorize another account
   // while storage is suspended. Never send the old intent with the new grant.
   if (!armed || !current()) return;
+  const attempt = new AbortController();
+  sleepAttempt = attempt;
   try {
-    await spotify.pause();
+    await spotify.pause(attempt.signal, { cancelWithIntent:true });
     if (current()) { broadcast({type:'sleep-fired'}); afterTransport('pause'); }
   } catch (err) {
     if (!current()) return;
     observeLimit(err);
     broadcast({type:'sleep-cleared'});
     broadcast({type:'error',action:'set-sleep',data:err.message,...details(err)});
+  } finally {
+    if (sleepAttempt === attempt) sleepAttempt = null;
   }
 });
 chrome.commands.onCommand.addListener(async command => {

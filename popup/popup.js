@@ -59,14 +59,18 @@ function flash(message) {
   text(target, message); show(target, true);
   toastTimer = setTimeout(() => show(target, false), 4000);
 }
+const playbackControls = new Set(['play','play-playlist','pause','next','previous','seek','volume','shuffle','repeat',
+  'transfer','add-to-queue','toggle-playback','next-track','prev-track','set-sleep']);
 function errorText(msg, what = 'This request') {
   const status = msg.status ?? msg.data?.status;
   const code = msg.code ?? msg.data?.code, reason = msg.reason ?? msg.data?.reason;
   const detail = typeof msg.error === 'string' ? msg.error : typeof msg.data === 'string' ? msg.data : msg.data?.error;
+  if (code === 'authorization_forbidden') return 'Spotify denied the sign-in request (403). Check the app’s authorization settings in the Spotify Developer Dashboard.';
+  if (reason === 'USER_NOT_REGISTERED') return 'Spotify says this account may not be registered for the app. Ask the app owner to check its allowlist in Developer Dashboard → User Management.';
   if (reason === 'INSUFFICIENT_SCOPE') return what + ' needs additional access. Disconnect and reconnect Spotify in Settings.';
   if (reason === 'PREMIUM_REQUIRED') return 'Spotify requires Premium for this action.';
   if (reason === 'QUOTA_EXCEEDED') {
-    if(msg.automaticPaused) return 'Spotify’s playback quota was exceeded. Automatic playback refresh is paused. Try again later.';
+    if(msg.automaticPaused && msg.quotaFeature==='player') return 'Spotify’s playback quota was exceeded. Automatic playback refresh is paused. Try again later.';
     if(msg.quotaFeature==='queue') return 'Spotify’s queue quota was reached. Use Refresh queue to try again later.';
     if(msg.quotaFeature==='saved') return 'Spotify’s saved-status quota was reached. Retry the saved status later.';
     return 'Spotify’s quota for this request was reached. Try again later.';
@@ -76,7 +80,11 @@ function errorText(msg, what = 'This request') {
     const delay = until && until > Date.now() ? ' Try again after ' + new Date(until).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}) + '.' : ' Try again later.';
     return 'Spotify rate limit reached.' + (msg.automaticPaused ? ' Automatic refresh is paused.' : '') + delay;
   }
-  if (status === 403 || code === 'forbidden' || /\b403\b/.test(detail || '')) return 'Spotify did not grant access to ' + what.toLowerCase() + '.';
+  if (status === 403 || code === 'forbidden' || /\b403\b/.test(detail || '')) {
+    const checks = 'Check the app’s user allowlist, the app owner’s Premium status, and the permissions granted to ShardTune.';
+    const control = playbackControls.has(msg.action) ? ' Playback controls also require Premium on the playback account.' : '';
+    return 'Spotify denied access to ' + what.toLowerCase() + ' (403). ' + checks + control;
+  }
   if (status === 404 || code === 'not_found' || /\b404\b/.test(detail || '')) return what + ' is unavailable on Spotify.';
   if (code === 'offline') return 'Could not reach Spotify. Check your connection.';
   return detail || what + ' is unavailable.';
@@ -623,7 +631,10 @@ function handleError(msg) {
       // repeat a mutation against a guessed library state.
       state.currentSaved=null; $('like-btn').disabled=false;
       $('like-btn').setAttribute('aria-pressed','false'); changeIcon('like-btn','refresh','Retry saved status');
-      if(msg.action==='check-saved') return;
+      if(msg.action==='check-saved') {
+        if(msg.status===403) $('like-btn').title='Retry saved status. '+errorText(msg,'Saved status');
+        return;
+      }
       break;
     case 'check-for-updates': updateResult({error:true}); return;
     case 'set-client-id':

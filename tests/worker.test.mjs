@@ -110,7 +110,7 @@ test('logout invalidates late reads before another popup can receive or cache th
 
 test('removed dashboard actions cannot fetch or alter any stored listening data',async t=>{
   const h=await boot(t,()=>ok({}),{shardtune_web_token:'retired-demo-token',shardtune_web_token_ts:1_800_000_000_000}); const p=await h.open();
-  for (const action of ['get-friends','get-vibe-sync','get-analytics','get-history','get-top-items','get-music-memory','clear-analytics']) {
+  for (const action of ['get-friends','get-vibe-sync','get-analytics','get-history','get-top-items','get-music-memory','clear-analytics','get-profile']) {
     await p.send({action});
   }
   assert.equal(h.calls.length,0); assert.equal(h.tabs.length,0);
@@ -271,7 +271,7 @@ test('an already signed-out cold-start auth check cannot discard a slower Client
 
 for(const [action,route,extra] of [
   ['get-queue','/me/player/queue',{}],['check-saved','/me/library/contains',{trackId:'track1'}],
-  ['get-devices','/me/player/devices',{}],['get-profile','/me',{}],
+  ['get-devices','/me/player/devices',{}],
   ['get-playlists','/me/playlists',{}],['get-playlist-tracks','/playlists/p1/items',{playlistId:'p1'}],
   ['search','/search',{query:'harbour'}]
 ]){

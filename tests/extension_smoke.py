@@ -70,7 +70,6 @@ MOCK_HTTP = r"""(art) => {
         case 'PUT /v1/me/player': { const b=await req.json(); const id=b.device_ids?.[0];
           if (id!=='phones') break; S.device=id; return empty(); }
         case 'PUT /v1/me/player/pause': S.playing=false; return empty();
-        case 'GET /v1/me': return Response.json({id:'fixture-owner',display_name:'Fixture User'});
       }
     }
     S.unexpected.push(route); return Response.json({error:{message:'Unhandled offline fixture'}},{status:501});

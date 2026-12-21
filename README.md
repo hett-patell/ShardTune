@@ -60,6 +60,8 @@ ShardTune uses your own Spotify app Client ID and connects directly to Spotify. 
    ```
 5. Save and copy your **Client ID**
 
+Register the URI above in the settings for the app whose Client ID you paste into ShardTune. Keep the host as `127.0.0.1` (not `localhost`) and the path exactly `/spotify/callback`, without a trailing slash. ShardTune watches for the callback in the consent tab and closes it; you do not need to run a local web server. For an invalid redirect error, check the app and its saved URI first. See [Spotify’s redirect URI requirements](https://developer.spotify.com/personal/documentation/web-api/concepts/redirect_uri).
+
 ### 2. Install the Extension
 
 ```bash
@@ -95,16 +97,17 @@ popup  <──messages──>  MV3 service worker  <──Web API──>  Spotif
 
 ## Development checks
 
-Run the offline regression suite with Node.js 24+:
+Run the full offline regression suite with **Node.js 24+**. The worker tests use `node:module.registerHooks` to reload the extension like a newly started service worker; `bun test` is not a substitute for this check.
 
 ```bash
 node --test
 ```
 
-Tests use simulated Spotify responses, not a live Spotify account. To exercise the actual unpacked MV3 extension on a machine with Chromium and Python Playwright installed, run:
+Tests use simulated Spotify responses, not a live Spotify account. For the offline unpacked MV3 smoke test, install full Chromium or Chrome for Testing (not the headless-shell binary), then run:
 
 ```bash
-CHROMIUM=/path/to/chromium python tests/extension_smoke.py
+python -m pip install playwright
+CHROMIUM=/path/to/full-chromium python tests/extension_smoke.py
 ```
 
 For a no-browser fallback, `tests/popup_dom.py` documents the temporary jsdom setup. That suite verifies popup behavior with simulated extension messages, not Chromium rendering.

@@ -77,43 +77,71 @@ test('an active Retry-After survives worker eviction; only a newly visible sessi
   assert.ok(reopened.messages.some(m=>m.type==='state' && m.data===null));
 });
 
-for (const failure of ['a lost reply', 'an expired bearer']) {
-  test('an add-to-queue with '+ failure +' is not acknowledged or replayed without a second gesture', async t => {
-    const h = await boot(t, r => {
-      if (r.path === player && r.method === 'GET') return ok(trackState);
-      if (r.url.hostname === tokenHost) return ok(signed('renewed','renewed-access'));
-      if (r.path === queue && r.method === 'POST') {
-        if (h.calls.filter(c=>c.path===queue && c.method==='POST').length > 1) return empty();
-        if (failure === 'a lost reply') throw new TypeError('connection lost after sending');
-        return err(401, 'Expired access token');
-      }
-      throw Error('unexpected route: '+route(r));
-    });
-    const p = await h.open();
-    await p.send({ action:'get-state' });
-    const intent = { action:'add-to-queue', uri:'spotify:track:intent', deviceId:'speaker' };
-    await p.send({ ...intent, requestId:'first-click' });
+test('an add-to-queue with a lost reply is not acknowledged or replayed without a second gesture', async t => {
+  const h = await boot(t, r => {
+    if (r.path === player && r.method === 'GET') return ok(trackState);
+    if (r.path === queue && r.method === 'POST') {
+      if (h.calls.filter(c=>c.path===queue && c.method==='POST').length > 1) return empty();
+      throw new TypeError('connection lost after sending');
+    }
+    throw Error('unexpected route: '+route(r));
+  });
+  const p = await h.open();
+  await p.send({ action:'get-state' });
+  const intent = { action:'add-to-queue', uri:'spotify:track:intent', deviceId:'speaker' };
+  await p.send({ ...intent, requestId:'first-click' });
+  assert.equal(p.messages.some(m=>m.type==='queue-added'), false);
+  const e = p.messages.find(m=>m.type==='error' && m.action===intent.action && m.requestId==='first-click');
+  assert.equal(e?.code, 'offline');
+  // Open polling, close, and reopen the popup. None is a second user gesture.
+  await h.elapse(20_000);
+  await p.close();
+  await h.elapse(20_000);
+  const reopened = await h.open();
+  await reopened.send({ action:'get-state' });
+  const posts = () => h.calls.filter(c=>c.url.hostname==='api.spotify.com' && c.method!=='GET');
+  assert.equal(posts().length, 1);
+  assert.equal(posts()[0].url.searchParams.get('uri'), intent.uri);
+  assert.equal(h.calls.some(c=>c.url.hostname===tokenHost), false);
+  await reopened.send({ ...intent, requestId:'second-click' });
+  assert.equal(posts().length, 2);
+  assert.deepEqual(reopened.messages.filter(m=>m.type==='queue-added').map(m=>m.requestId), ['second-click']);
+  assert.equal(posts()[1].options.headers.Authorization, 'Bearer test_access');
+  assert.deepEqual([...new Set(h.calls.map(route))].sort(), [playerRoute,'POST api.spotify.com/v1/me/player/queue'].sort());
+});
+
+test('one queue gesture that Spotify rejects with 401 is acknowledged once after renewal', async t => {
+  const responses = [err(401, 'Expired access token'), ok(signed('renewed','renewed-access')), empty()];
+  const h = await boot(t, () => responses.shift());
+  const p = await h.open();
+  await p.send({action:'add-to-queue', uri:'spotify:track:intent', deviceId:'speaker', requestId:'first-click'});
+  assert.deepEqual(p.messages.filter(m=>m.requestId==='first-click').map(m=>m.type), ['queue-added']);
+  assert.deepEqual(h.calls.map(route), ['POST api.spotify.com/v1/me/player/queue','POST accounts.spotify.com/api/token',
+    'POST api.spotify.com/v1/me/player/queue']);
+  assert.equal(h.calls[1].options.body.get('grant_type'), 'refresh_token');
+  assert.equal(h.calls[0].url.searchParams.get('uri'), 'spotify:track:intent');
+  assert.equal(h.calls[0].url.searchParams.get('device_id'), 'speaker');
+  assert.equal(h.calls[2].url.href, h.calls[0].url.href);
+  assert.deepEqual([h.calls[0].options.headers.Authorization, h.calls[2].options.headers.Authorization],
+    ['Bearer test_access','Bearer renewed-access']);
+});
+
+for (const stop of ['close before 401','close during refresh','logout during refresh','change client during refresh']) {
+  test('a pending write cannot retry after '+stop, async t => {
+    const waiting = deferred(), early = stop === 'close before 401';
+    const h = await boot(t, r => r.url.hostname === tokenHost ? waiting.promise :
+      h.calls.length === 1 ? (early ? waiting.promise : err(401, 'Expired access token')) : empty());
+    const p = await h.open(), pending = p.launch({action:'add-to-queue',uri:'spotify:track:intent',requestId:'old-command'});
+    await settle();
+    assert.deepEqual(h.calls.map(route), ['POST api.spotify.com/v1/me/player/queue',...(early?[]:['POST accounts.spotify.com/api/token'])]);
+    if (stop.startsWith('close')) await p.close();
+    else if (stop.startsWith('logout')) await p.send({action:'logout'});
+    else await p.send({action:'set-client-id',clientId:'another-client'});
+    waiting.resolve(early ? err(401, 'Expired access token') : ok(signed('renewed','renewed-access')));
+    await pending; await settle();
+    assert.deepEqual(h.calls.map(route), ['POST api.spotify.com/v1/me/player/queue',...(early?[]:['POST accounts.spotify.com/api/token'])]);
     assert.equal(p.messages.some(m=>m.type==='queue-added'), false);
-    const e = p.messages.find(m=>m.type==='error' && m.action===intent.action && m.requestId==='first-click');
-    assert.equal(e?.code, failure==='a lost reply' ? 'offline' : 'command_not_replayed');
-    // Open polling, close, and reopen the popup. None is a second user gesture.
-    await h.elapse(20_000);
-    await p.close();
-    await h.elapse(20_000);
-    const reopened = await h.open();
-    await reopened.send({ action:'get-state' });
-    const posts = () => h.calls.filter(c=>c.url.hostname==='api.spotify.com' && c.method!=='GET');
-    assert.equal(posts().length, 1);
-    assert.equal(posts()[0].url.searchParams.get('uri'), intent.uri);
-    const refreshes = h.calls.filter(c=>c.url.hostname===tokenHost);
-    assert.equal(refreshes.length, failure==='a lost reply' ? 0 : 1);
-    if (refreshes.length) assert.equal(refreshes[0].options.body.get('grant_type'), 'refresh_token');
-    await reopened.send({ ...intent, requestId:'second-click' });
-    assert.equal(posts().length, 2);
-    assert.deepEqual(reopened.messages.filter(m=>m.type==='queue-added').map(m=>m.requestId), ['second-click']);
-    assert.equal(posts()[1].options.headers.Authorization, 'Bearer '+(failure==='a lost reply' ? 'test_access' : 'renewed-access'));
-    assert.deepEqual([...new Set(h.calls.map(route))].sort(),
-      [playerRoute,'POST api.spotify.com/v1/me/player/queue',...(refreshes.length?['POST accounts.spotify.com/api/token']:[])].sort());
+    if (!early) assert.equal(h.data.access_token ?? null, stop.startsWith('close') ? 'renewed-access' : null);
   });
 }
 
@@ -125,7 +153,7 @@ async function waitFor(check, message) {
 
 // Reuse only the state and redirect on the actual authorization URL. This
 // covers the public popup/worker handshake without reaching Spotify.
-async function beginConsent(p, h) {
+async function beginConsent(p, h, code = 'mock-code') {
   const first = h.tabs.length;
   const login = p.launch({action:'authenticate'});
   const isConsent = tab => tab?.url?.startsWith('https://accounts.spotify.com/authorize?');
@@ -134,10 +162,126 @@ async function beginConsent(p, h) {
   const authorize = new URL(h.tabs[tabId-1].url);
   const callback = new URL(authorize.searchParams.get('redirect_uri'));
   callback.searchParams.set('state', authorize.searchParams.get('state'));
-  callback.searchParams.set('code','mock-code');
+  callback.searchParams.set('code',code);
   const navigation = { tabId, frameId:0, url:callback.href };
   return {login, clientId:authorize.searchParams.get('client_id'), navigation,
     complete:()=>h.chrome.webNavigation.onBeforeNavigate.emit(navigation)};
+}
+
+test('starting replacement consent after eviction retires the old flow without closing a repurposed tab', async t => {
+  const h = await boot(t, r => {
+    const code = r.options.body.get('code');
+    return ok(signed(code, code === 'replacement-code' ? 'new-access' : 'old-access'));
+  }, {access_token:null, refresh_token:null});
+  const original = await h.open(), old = await beginConsent(original,h,'old-code');
+  h.tabs[old.navigation.tabId-1].url = 'https://example.org/draft';
+  await original.close(); await h.restart();
+  const popup = await h.open();
+  const area = h.chrome.storage.local, get = area.get.bind(area);
+  const hasStarted = deferred(), allowIdRead = deferred();
+  let held = false;
+  area.get = async keys => {
+    if (keys === 'client_id' && !held) {
+      held = true; hasStarted.resolve(); await allowIdRead.promise;
+    }
+    return get(keys);
+  };
+  const tabs = h.chrome.tabs, remove = tabs.remove.bind(tabs), removed = [];
+  tabs.remove = id => { removed.push(id); return remove(id); };
+
+  const pending = beginConsent(popup,h,'replacement-code');
+  pending.catch(() => {});
+  await hasStarted.promise;
+  try {
+    await old.complete(); await settle();
+    assert.deepEqual(h.calls.map(route), []);
+    assert.equal(popup.messages.some(m=>m.type==='auth-success' || m.type==='auth-error'), false);
+    assert.deepEqual(removed,[]);
+  } finally { allowIdRead.resolve(); }
+
+  const replacement = await pending;
+  await replacement.complete(); await replacement.login; await settle();
+  assert.deepEqual(h.calls.map(r=>r.options.body.get('code')), ['replacement-code']);
+  assert.equal(h.data.access_token,'new-access');
+  assert.deepEqual(removed,[replacement.navigation.tabId]);
+  assert.equal(popup.messages.filter(m=>m.type==='auth-success').length,1);
+});
+
+for (const first of ['close','callback']) {
+  test('an observed PKCE callback wins overlapping tab removal, '+first+' first', async t => {
+    const h = await boot(t, () => ok(signed('consent','approved')), {access_token:null, refresh_token:null});
+    const popup = await h.open(), consent = await beginConsent(popup,h);
+    const area = h.chrome.storage.session, original = area.remove.bind(area);
+    const removing = deferred(), release = deferred();
+    area.remove = async key => { removing.resolve(); await release.promise; return original(key); };
+    // Model Chrome's session-storage IPC without relying on a scheduling delay.
+    const close = () => h.chrome.tabs.onRemoved.emit(consent.navigation.tabId,{isWindowClosing:false});
+    (first === 'close' ? close : consent.complete)();
+    await removing.promise;
+    (first === 'close' ? consent.complete : close)();
+    h.chrome.webNavigation.onCommitted.emit(consent.navigation); // same redirect from a second lifecycle event
+    release.resolve();
+    await consent.login; await settle();
+    assert.deepEqual(h.calls.map(route), ['POST accounts.spotify.com/api/token']);
+    assert.equal(h.calls[0].options.body.get('code'),'mock-code');
+    assert.equal(h.data.access_token,'approved');
+    assert.deepEqual(popup.messages.filter(m=>m.type.startsWith('auth-')).map(m=>m.type), ['auth-success']);
+  });
+}
+
+test('a true tab close cancels once; a navigation delivered only afterwards cannot revive consent', async t => {
+  const h = await boot(t, () => ok(signed('consent','unexpected')), {access_token:null, refresh_token:null});
+  const popup = await h.open(), consent = await beginConsent(popup,h);
+  await h.chrome.tabs.onRemoved.emit(consent.navigation.tabId,{isWindowClosing:false});
+  await consent.login;
+  await consent.complete(); await settle();
+  assert.equal(h.calls.length,0);
+  assert.deepEqual(popup.messages.filter(m=>m.type.startsWith('auth-')).map(m=>[m.type,m.code]),
+    [['auth-error','auth_cancelled']]);
+});
+
+test('a valid authorization denial is terminal without an exchange', async t => {
+  const h = await boot(t, () => ok(signed('consent','unexpected')), {access_token:null, refresh_token:null});
+  const popup = await h.open(), consent = await beginConsent(popup,h);
+  const denied = new URL(consent.navigation.url);
+  denied.searchParams.delete('code'); denied.searchParams.set('error','access_denied');
+  await h.chrome.webNavigation.onBeforeNavigate.emit({...consent.navigation,url:denied.href});
+  await consent.login;
+  await consent.complete(); await settle();
+  assert.equal(h.calls.length,0);
+  assert.deepEqual(popup.messages.filter(m=>m.type.startsWith('auth-')).map(m=>[m.type,m.code]),
+    [['auth-error','auth_cancelled']]);
+});
+
+test('a malformed return cannot leave the original sign-in waiting beyond its lifetime', async t => {
+  const h = await boot(t, () => ok(signed('consent','unexpected')), {access_token:null, refresh_token:null});
+  const popup = await h.open(), consent = await beginConsent(popup,h);
+  const incomplete = new URL(consent.navigation.url);
+  incomplete.searchParams.delete('code');
+  await h.chrome.webNavigation.onBeforeNavigate.emit({...consent.navigation,url:incomplete.href});
+  await settle();
+  assert.equal(popup.messages.some(m=>m.type==='auth-error'),false,'a still-open handoff can receive a valid return');
+  await h.advance(15*60_000);
+  await consent.login;
+  assert.equal(h.calls.length,0);
+  assert.deepEqual(popup.messages.filter(m=>m.type.startsWith('auth-')).map(m=>[m.type,m.code]), [['auth-error','auth_cancelled']]);
+});
+
+for (const change of ['logout','set-client-id']) {
+  test('a '+change+' while claiming a PKCE callback suppresses the stale exchange and result', async t => {
+    const h = await boot(t, () => ok(signed('stale','unexpected')), {access_token:null, refresh_token:null});
+    const popup = await h.open(), consent = await beginConsent(popup,h);
+    const area = h.chrome.storage.session, original = area.remove.bind(area);
+    const removing = deferred(), release = deferred();
+    area.remove = async key => { removing.resolve(); await release.promise; return original(key); };
+    consent.complete();
+    await removing.promise;
+    const action = popup.launch({action:change,clientId:'replacement-client'});
+    await settle(); release.resolve(); await action; await consent.login;
+    assert.equal(h.calls.length,0);
+    assert.equal(h.data.access_token ?? null,null);
+    assert.equal(popup.messages.some(m=>m.type==='auth-success' || m.type==='auth-error'),false);
+  });
 }
 
 for (const lateStatus of [200, 401]) {
@@ -231,3 +375,82 @@ test('consent completes once after the opening popup and worker disappear, witho
   assert.equal(b.messages.find(m=>m.requestId==='first-open')?.data?.item?.id, 'new-track');
   assert.deepEqual(h.calls.map(route), ['POST accounts.spotify.com/api/token',playerRoute]);
 });
+
+for (const minutes of [0, 10]) {
+  test('401 recovery does not pause for a sleep timer that was ' + (minutes ? 'replaced' : 'cancelled'), async t => {
+    const started = deferred(), grant = deferred();
+    let pauses = 0;
+    const h = await boot(t, r => {
+      if (r.url.hostname === tokenHost) { started.resolve(); return grant.promise; }
+      assert.equal(r.path, player + '/pause');
+      return ++pauses === 1 ? err(401, 'expired') : empty();
+    });
+    const p = await h.open();
+    await p.send({ action:'set-sleep', minutes:1 });
+    await h.advance(60_000);
+    const due = h.alarm('shardtune-sleep');
+    await started.promise;
+    await p.send({ action:'set-sleep', minutes });
+    grant.resolve(ok(signed('rotated','renewed-access')));
+    await due; await settle();
+    assert.equal(h.data.access_token, 'renewed-access', 'a dispatched refresh still stores the rotated token');
+    assert.equal(pauses, 1, 'rejected pause must not replay after a newer timer decision');
+    assert.equal(h.alarms.get('shardtune-sleep')?.when, minutes ? START + 660_000 : undefined);
+    assert.equal(p.messages.some(m => m.type === 'sleep-fired'), false);
+  });
+}
+
+for (const [action, field, query] of [['volume','percent','volume_percent'], ['seek','positionMs','position_ms']]) {
+  test('a late 401 cannot replay an older ' + action + ' setting', async t => {
+    const older = deferred(), newer = deferred(), applied = [];
+    const h = await boot(t, r => {
+      if (r.url.hostname === tokenHost) return ok(signed('renewed','renewed-access'));
+      if (r.path === player) return ok(trackState);
+      const value = +r.url.searchParams.get(query);
+      const bearer = new Headers(r.options.headers).get('Authorization');
+      if (bearer === 'Bearer renewed-access') { applied.push(value); return empty(); }
+      return value === 20 ? older.promise : newer.promise;
+    });
+    const p = await h.open();
+    const first = p.launch({ action, [field]:20 });
+    await settle();
+    const second = p.launch({ action, [field]:80 });
+    await settle();
+    newer.resolve(err(401,'expired'));
+    await second;
+    older.resolve(err(401,'expired'));
+    await first;
+    assert.deepEqual(applied, [80]);
+  });
+}
+
+for (const [label, from, to, value] of [
+  ['device transfer', {action:'transfer',deviceId:'desktop'}, {action:'transfer',deviceId:'phone'}, body => body.device_ids[0]],
+  ['play selection', {action:'play-playlist',contextUri:'spotify:playlist:old'}, {action:'play',uris:['spotify:track:new']}, body => body.context_uri ?? body.uris[0]],
+]) {
+  test('a late 401 cannot replay an older ' + label, async t => {
+    const older = deferred(), newer = deferred(), applied = [];
+    let firstFixture;
+    const h = await boot(t, r => {
+      if (r.url.hostname === tokenHost) return ok(signed('renewed','renewed-access'));
+      if (r.method === 'GET') return ok(trackState);
+      const target = value(JSON.parse(r.options.body));
+      if (new Headers(r.options.headers).get('Authorization') === 'Bearer renewed-access') {
+        applied.push(target);
+        return empty();
+      }
+      firstFixture ??= target;
+      return target === firstFixture ? older.promise : newer.promise;
+    });
+    const p = await h.open();
+    const first = p.launch(from);
+    await settle();
+    const second = p.launch(to);
+    await settle();
+    newer.resolve(err(401,'expired'));
+    await second;
+    older.resolve(err(401,'expired'));
+    await first;
+    assert.deepEqual(applied, [to.deviceId ?? to.uris[0]]);
+  });
+}

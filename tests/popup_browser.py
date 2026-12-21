@@ -481,6 +481,43 @@ class Popup(unittest.TestCase):
             self.page.locator("body").screenshot(path=path)
         self.assertEqual(self.errors, [])
 
+    def test_unexplained_403_lists_checks_not_a_diagnosis_for_the_requested_action(self):
+        self.connect()
+        self.send({"type":"error","action":"pause","status":403,"data":"Forbidden"})
+        text = self.page.locator("#feedback").text_content().lower()
+        for clue in ["allowlist", "owner", "premium", "permission", "playback"]:
+            self.assertIn(clue, text)
+        self.assertNotIn("you are not", text)
+        self.page.locator("#device-trigger").click()
+        request = self.wait_for("get-devices")
+        self.send({"type":"error","action":"get-devices","requestId":request["requestId"],"status":403,"data":"Forbidden"})
+        text = self.page.locator("#device-dropdown").text_content().lower()
+        for clue in ["allowlist", "owner", "premium", "permission"]:
+            self.assertIn(clue, text)
+        self.assertNotIn("playback account", text, "don't blame playback-user Premium for a non-control read")
+
+    def test_specific_403_reasons_do_not_send_every_user_through_reauthorization(self):
+        self.connect()
+        for reason, clue, unrelated in [
+            ("INSUFFICIENT_SCOPE", "reconnect", "premium"),
+            ("PREMIUM_REQUIRED", "premium", "reconnect"),
+            ("USER_NOT_REGISTERED", "user management", "premium"),
+        ]:
+            self.send({"type":"error","action":"pause","status":403,"reason":reason,"data":"Forbidden"})
+            text = self.page.locator("#feedback").text_content().lower()
+            self.assertIn(clue, text)
+            self.assertNotIn(unrelated, text)
+
+    def test_saved_check_403_is_explained_without_firing_a_toast_on_every_track(self):
+        self.connect()
+        request = self.requests("check-saved")[-1]
+        self.send({"type":"error","action":"check-saved","requestId":request["requestId"],"status":403,
+                   "reason":"INSUFFICIENT_SCOPE","data":"Forbidden"})
+        like = self.page.locator("#like-btn")
+        self.assertIn("retry", like.get_attribute("aria-label").lower())
+        self.assertIn("reconnect", like.get_attribute("title").lower())
+        self.assertFalse(self.page.locator("#feedback").is_visible())
+
 
 if __name__ == "__main__":
     unittest.main()

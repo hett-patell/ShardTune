@@ -56,7 +56,8 @@ beforeEach(() => {
     return typeof next === 'function' ? next() : next;
   };
 });
-const fresh = () => import(new URL('../utils/spotify.js?case=' + ++serial, import.meta.url));
+// Relative specifiers keep the query as part of the module identity even on older Bun.
+const fresh = () => import('../utils/spotify.js?case=' + ++serial);
 const reply = (status, value, headers) => new Response(value === undefined ? null : JSON.stringify(value), { status, headers });
 const grant = (extra = {}) => reply(200, { access_token: 'new-access', expires_in: 3600, ...extra });
 const tick = () => new Promise(resolve => setTimeout(resolve, 2));
@@ -68,6 +69,18 @@ async function waitFor(check) {
 function matches(code, status, reason) {
   return e => e.code === code && (status == null || e.status === status) && (reason == null || e.reason === reason);
 }
+
+test('a new worker fixture does not inherit an in-memory cooldown missing from storage', async () => {
+  const first = await fresh();
+  responses.push(reply(429, {}, { 'Retry-After': '120' }));
+  await assert.rejects(first.getQueue(), matches('rate_limited', 429));
+  assert.ok(values.spotify_rate_limit, 'the first worker persisted a cooldown');
+  // Removing just the saved cooldown distinguishes a fresh module from a reused one.
+  await local.remove('spotify_rate_limit');
+  const second = await fresh();
+  assert.equal(await second.getRateLimitInfo(), null);
+  assert.equal(calls.length, 1);
+});
 
 for (const [label, response, code, status] of [
   ['temporary server rejection', () => reply(503, { error: 'temporarily_unavailable' }), 'unavailable', 503],
@@ -169,19 +182,33 @@ test('one expired bearer on a read refreshes and retries the read only once', as
   assert.equal(calls.length, 6);
 });
 
-test('a 401 on skip refreshes but never sends the control again', async () => {
+for (const [name, command, method, path] of [
+  ['skip', api => api.next(), 'POST', '/v1/me/player/next'],
+  ['start playback', api => api.play('speaker', ['spotify:track:demo']), 'PUT', '/v1/me/player/play'],
+  ['remove saved track', api => api.removeTrack('demo'), 'DELETE', '/v1/me/library']
+]) {
+  test('an explicit 401 on ' + name + ' retries the same write once with the renewed bearer', async () => {
+    const api = await fresh();
+    responses.push(reply(401), grant(), reply(204));
+    await command(api);
+    assert.deepEqual(calls.map(r => [r.method, r.url.pathname]), [[method, path], ['POST', '/api/token'], [method, path]]);
+    assert.deepEqual([calls[0].options.headers.Authorization, calls[2].options.headers.Authorization], ['Bearer old-access','Bearer new-access']);
+    assert.equal(calls[1].options.body.get('grant_type'), 'refresh_token');
+    assert.equal(calls[2].url.href, calls[0].url.href);
+    assert.equal(calls[2].options.body, calls[0].options.body);
+  });
+}
+
+test('a second write 401 stops without another token exchange or command', async () => {
   const api = await fresh();
-  responses.push(reply(401), grant());
-  await assert.rejects(api.next(), matches('command_not_replayed', 401));
-  assert.deepEqual(calls.map(r => r.url.pathname), ['/v1/me/player/next', '/api/token']);
-  responses.push(reply(204));
-  await api.next();  // only an explicit second gesture may submit a new command
-  assert.equal(calls.length, 3);
-  assert.equal(calls[2].options.headers.Authorization, 'Bearer new-access');
+  responses.push(reply(401), grant(), reply(401));
+  await assert.rejects(api.next(), matches('auth_required', 401));
+  assert.deepEqual(calls.map(r => r.url.pathname), ['/v1/me/player/next','/api/token','/v1/me/player/next']);
 });
 
 for (const [label, failure, code] of [
   ['network failure', () => new TypeError('offline'), 'offline'],
+  ['timeout', () => new DOMException('timed out', 'TimeoutError'), 'unavailable'],
   ['server failure', () => reply(503), 'unavailable']
 ]) {
   test(label + ' never replays a playback change', async () => {
@@ -192,28 +219,24 @@ for (const [label, failure, code] of [
   });
 }
 
-test('persists the longest Retry-After and the quota reason across worker restarts', async t => {
+test('a skip quota survives worker eviction without blocking independent queue or player requests', async t => {
   let now = Date.UTC(2026, 0, 5, 10);
   t.mock.method(Date, 'now', () => now);
   const api = await fresh();
-  responses.push(reply(429, { error: { status: 429, reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '120' }));
-  let first;
-  await assert.rejects(api.next(), e => { first = e; return matches('rate_limited', 429, 'QUOTA_EXCEEDED')(e); });
-  assert.equal(first.retryAfterMs, 120_000);
-  assert.equal(first.retryAt, now + 120_000);
+  responses.push(reply(429, { error: { reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '120' }));
+  const limited = e => matches('rate_limited', 429, 'QUOTA_EXCEEDED')(e) && e.quotaFeature === 'next';
+  await assert.rejects(api.next(), e => limited(e) && e.retryAfterMs === 120_000);
   now += 10_000;
   const restarted = await fresh();
-  const info = await restarted.getRateLimitInfo();
-  assert.equal(info.reason, 'QUOTA_EXCEEDED');
-  assert.equal(info.quotaScope, 'other', 'skip is not a playback-state read');
-  assert.equal(info.quotaFeature, 'other');
-  assert.equal(info.retryAfterMs, 110_000);
-  await assert.rejects(restarted.getQueue(), e => matches('rate_limited', 429, 'QUOTA_EXCEEDED')(e) && e.retryAt === first.retryAt);
-  assert.equal(calls.length, 1);
-  now += 110_000;
+  await assert.rejects(restarted.next(), e => limited(e) && e.retryAfterMs === 110_000);
+  assert.equal(await restarted.getRateLimitInfo(), null, 'no Web API-wide limit');
   responses.push(reply(200, { queue: [] }));
   assert.deepEqual(await restarted.getQueue(), { queue: [] });
-  assert.equal(await restarted.getRateLimitInfo(), null);
+  assert.equal(calls.length, 2);
+  now += 110_000;
+  responses.push(reply(204));
+  await restarted.next();
+  assert.equal(calls.length, 3);
 });
 
 for (const [name, header, delta] of [['HTTP date', 'Mon, 05 Jan 2026 10:00:42 GMT', 42_000], ['malformed', '12 garbage', 5_000], ['absent', undefined, 5_000]]) {
@@ -296,6 +319,7 @@ test('loopback PKCE binds the exact callback/tab/state, sends S256 and no client
   responses.push(grant({ refresh_token: 'new-grant' }));
   const login = api.authenticate();
   await waitFor(() => !!tabUrl);
+  assert.strictEqual(api.authenticate(),login,'a warm duplicate joins the active consent instead of retiring it');
   const expectedReturn = 'http://127.0.0.1:43827/spotify/callback';
   assert.equal(tabUrl.origin + tabUrl.pathname, 'https://accounts.spotify.com/authorize');
   assert.equal(tabUrl.searchParams.get('redirect_uri'), expectedReturn);
@@ -318,23 +342,29 @@ test('loopback PKCE binds the exact callback/tab/state, sends S256 and no client
   assert.equal(createHash('sha256').update(body.get('code_verifier')).digest('base64url'), tabUrl.searchParams.get('code_challenge'));
 });
 
-test('invalid state, absent authorization code, and tab cancellation never exchange a code', async () => {
+test('malformed or wrongly bound callbacks do not consume a later valid code in the same tab', async () => {
   const api = await fresh();
-  for (const reason of ['wrong-state', 'no-code', 'cancel']) {
-    tabUrl = null;
-    const tabId = nextTab;
-    const login = api.authenticate();
-    await waitFor(() => !!tabUrl);
-    if (reason === 'cancel') chrome.tabs.onRemoved.emit(tabId);
-    else {
-      const params = new URLSearchParams({ state: reason === 'wrong-state' ? 'invalid' : tabUrl.searchParams.get('state') });
-      if (reason === 'wrong-state') params.set('code', 'mock-code');
-      chrome.webNavigation.onBeforeNavigate.emit({ tabId, frameId: 0, url: api.getRedirectURL() + '?' + params });
-    }
-    await assert.rejects(login);
-    assert.equal(calls.length, 0);
-    assert.equal(values.pkce_verifier ?? null, null);
+  const login = api.authenticate();
+  login.catch(() => {}); // before the assertions, observe a regression that rejects prematurely
+  await waitFor(() => !!tabUrl);
+  const state = tabUrl.searchParams.get('state');
+  const emit = params => chrome.webNavigation.onBeforeNavigate.emit({tabId:7,frameId:0,url:api.getRedirectURL()+'?'+params});
+  const good = new URLSearchParams({state,code:'only-good-code'});
+  for (const params of [
+    new URLSearchParams({state:'unrelated',code:'wrong-state'}),
+    new URLSearchParams({state}), new URLSearchParams({state,code:'ambiguous',error:'access_denied'}),
+    new URLSearchParams([...good,['state','duplicate']]),
+    new URLSearchParams([...good,['code','duplicate']])
+  ]) {
+    emit(params);
+    await tick();
   }
+  assert.equal(calls.length,0);
+  responses.push(grant({refresh_token:'consented'}));
+  emit(good);
+  assert.equal(await login,'new-access');
+  assert.deepEqual(calls.map(c=>c.options.body.get('code')), ['only-good-code']);
+  assert.equal(Object.keys(volatile).length,0);
 });
 
 test('a restarted worker can finish consent from its original tab and consume the handoff exactly once', async () => {
@@ -392,35 +422,39 @@ for (const lifecycle of ['onCommitted', 'onErrorOccurred']) {
   });
 }
 
-test('attributes a player quota failure to its actual triggering endpoint across a restart', async () => {
+test('a player quota stays on the player endpoint after a restart', async () => {
   const api = await fresh();
   responses.push(reply(429, { error: { reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '60' }));
-  await assert.rejects(api.getPlayerState(), e => e.quotaScope === 'player' && e.quotaFeature === 'player' && e.reason === 'QUOTA_EXCEEDED');
+  const limited = e => e.quotaScope === 'player' && e.quotaFeature === 'player' && e.reason === 'QUOTA_EXCEEDED';
+  await assert.rejects(api.getPlayerState(), limited);
   const cold = await fresh();
-  await assert.rejects(cold.getQueue(), e => e.quotaScope === 'player' && e.quotaFeature === 'player' && e.reason === 'QUOTA_EXCEEDED');
-  assert.equal(calls.length, 1);
+  await assert.rejects(cold.getPlayerState(), limited);
+  responses.push(reply(200, {queue: []}));
+  assert.deepEqual(await cold.getQueue(), {queue: []});
+  assert.equal(calls.length, 2);
 });
 
-test('preserves the longest overlapping deadline without losing a true player quota reason', async t => {
-  const now = Date.UTC(2026, 0, 5, 10);
+test('overlapping app-wide and endpoint limits apply only their own deadlines after eviction', async t => {
+  let now = Date.UTC(2026, 0, 5, 10);
   t.mock.method(Date, 'now', () => now);
   const api = await fresh();
   let finishPlayer, finishQueue;
   responses.push(() => new Promise(resolve => { finishPlayer = resolve; }), () => new Promise(resolve => { finishQueue = resolve; }));
   const player = api.getPlayerState(), queue = api.getQueue();
   await waitFor(() => !!finishPlayer && !!finishQueue);
-  finishPlayer(reply(429, { error: { reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '15' }));
-  await assert.rejects(player, matches('rate_limited'));
-  finishQueue(reply(429, { error: { reason: 'RATE_LIMITED' } }, { 'Retry-After': '45' }));
-  await assert.rejects(queue, e =>
-    matches('rate_limited', 429, 'RATE_LIMITED')(e) && e.quotaScope === 'other' &&
-    e.quotaFeature === 'queue' && e.retryAt === now + 45_000);
+  finishPlayer(reply(429, { error: { reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '90' }));
+  await assert.rejects(player, e => matches('rate_limited', 429, 'QUOTA_EXCEEDED')(e) && e.retryAfterMs === 90_000);
+  finishQueue(reply(429, {}, { 'Retry-After': '45' }));
+  await assert.rejects(queue, e => e.code === 'rate_limited' && e.reason == null && e.retryAfterMs === 45_000);
   const cold = await fresh();
-  const info = await cold.getRateLimitInfo();
-  assert.equal(info.retryAt, now + 45_000);
-  assert.equal(info.reason, 'QUOTA_EXCEEDED');
-  assert.equal(info.quotaScope, 'player');
-  assert.equal(info.quotaFeature, 'player');
+  assert.equal((await cold.getRateLimitInfo()).retryAfterMs, 45_000);
+  await assert.rejects(cold.getQueue(), e => e.reason == null && e.retryAfterMs === 45_000);
+  await assert.rejects(cold.getPlayerState(), e => e.reason === 'QUOTA_EXCEEDED' && e.retryAfterMs === 90_000);
+  now += 46_000;
+  responses.push(reply(200, {queue: []}));
+  assert.deepEqual(await cold.getQueue(), {queue: []});
+  await assert.rejects(cold.getPlayerState(), e => e.reason === 'QUOTA_EXCEEDED' && e.retryAfterMs === 44_000);
+  assert.equal(calls.length, 3);
 });
 
 test('a command waiting for the local cooldown read is not issued after disconnect', async t => {
@@ -505,7 +539,6 @@ for (const [kind, read, path] of [
   ['queue', (api, signal) => api.getQueue({signal}), '/v1/me/player/queue'],
   ['saved status', (api, signal) => api.checkSavedTracks(['demo-id'], {signal}), '/v1/me/library/contains'],
   ['devices', (api, signal) => api.getDevices({signal}), '/v1/me/player/devices'],
-  ['profile', (api, signal) => api.getUserProfile({signal}), '/v1/me'],
   ['playlists', (api, signal) => api.getUserPlaylists(20, {signal}), '/v1/me/playlists'],
   ['playlist items', (api, signal) => api.getPlaylistItems('demo-list', 20, {signal}), '/v1/playlists/demo-list/items'],
   ['search', (api, signal) => api.search('beach', undefined, undefined, 0, {signal}), '/v1/search']
@@ -528,21 +561,28 @@ for (const [kind, read, path] of [
 for (const [feature, direct, unrelated] of [
   ['queue', api => api.getQueue(), api => api.checkSavedTracks(['example-track'])],
   ['saved', api => api.checkSavedTracks(['example-track']), api => api.getQueue()],
-  ['other', api => api.addToQueue('spotify:track:example-track'), api => api.getQueue()]
+  ['add-to-queue', api => api.addToQueue('spotify:track:example-track'), api => api.getQueue()],
+  ['search', api => api.search('one'), api => api.getPlaylistItems('a')],
+  ['playlist-items', api => api.getPlaylistItems('one'), api => api.getUserPlaylists()],
+  ['devices', api => api.getDevices(), api => api.getQueue()],
 ]) {
-  test(feature + ' cooldown inherits attribution across unrelated reads and worker restart', async () => {
+  test(feature + ' quota only gates the affected endpoint across worker restart', async () => {
     const api = await fresh();
     responses.push(reply(429, { error: { reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '60' }));
-    const scoped = e => e.quotaScope === 'other' && e.quotaFeature === feature && matches('rate_limited', 429, 'QUOTA_EXCEEDED')(e);
+    const scoped = e => e.quotaFeature === feature && matches('rate_limited', 429, 'QUOTA_EXCEEDED')(e);
     await assert.rejects(direct(api), scoped);
-    await assert.rejects(unrelated(api), scoped);
+    await assert.rejects(direct(api), scoped);
     const restarted = await fresh();
-    await assert.rejects(unrelated(restarted), scoped);
-    assert.equal(calls.length, 1, 'obey the server cooldown without marking the waiting feature exhausted');
+    if (feature === 'playlist-items') await assert.rejects(restarted.getPlaylistItems('different'), scoped);
+    else if (feature === 'search') await assert.rejects(restarted.search('different'), scoped);
+    else await assert.rejects(direct(restarted), scoped);
+    responses.push(reply(200, {}));
+    await unrelated(restarted);
+    assert.equal(calls.length, 2, 'one quota response and an unrelated, allowed request');
   });
 }
 
-test('overlapping feature quotas report each original response; the guard keeps original attribution', async t => {
+test('concurrent quotas retain each endpoint and deadline rather than inheriting the longest', async t => {
   const now = Date.UTC(2026, 0, 5, 10);
   t.mock.method(Date, 'now', () => now);
   const api = await fresh();
@@ -553,9 +593,11 @@ test('overlapping feature quotas report each original response; the guard keeps 
   finishQueue(reply(429, { error: { reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '90' }));
   await assert.rejects(queue, e => e.quotaFeature === 'queue' && e.retryAt === now + 90_000);
   finishSaved(reply(429, { error: { reason: 'QUOTA_EXCEEDED' } }, { 'Retry-After': '25' }));
-  await assert.rejects(saved, e => e.quotaFeature === 'saved' && e.retryAt === now + 90_000);
+  await assert.rejects(saved, e => e.quotaFeature === 'saved' && e.retryAt === now + 25_000);
   const restarted = await fresh();
-  await assert.rejects(restarted.getPlayerState(),
-    e => e.reason === 'QUOTA_EXCEEDED' && e.quotaFeature === 'queue' && e.retryAt === now + 90_000);
-  assert.equal(calls.length, 2);
+  await assert.rejects(restarted.getQueue(), e => e.quotaFeature === 'queue' && e.retryAfterMs === 90_000);
+  await assert.rejects(restarted.checkSavedTracks(['two']), e => e.quotaFeature === 'saved' && e.retryAfterMs === 25_000);
+  responses.push(reply(204));
+  assert.equal(await restarted.getPlayerState(), null);
+  assert.equal(calls.length, 3);
 });

@@ -130,7 +130,7 @@ export async function logout() {
   await Promise.all([storage.remove(GRANT_KEYS), handoff.cancel()]);
 }
 
-async function apiFetch(endpoint, options = {}) {
+async function apiFetch(endpoint, options = {}, retrySignal = options.signal) {
   const expected = session;
   const signal = options.signal;
   const current = () => { requireInterest(signal); ensureSession(expected); };
@@ -138,22 +138,21 @@ async function apiFetch(endpoint, options = {}) {
   if (!token) throw authRequired();
   current();
   const read = !options.method || options.method === 'GET' || options.method === 'HEAD';
-  const send = bearer => http.request(API_BASE + endpoint, {
+  const send = (bearer, check = current) => http.request(API_BASE + endpoint, {
     ...options, headers: { ...options.headers, Authorization: 'Bearer ' + bearer }
-  }, current);
+  }, check);
   let response = await send(token);
   current();
   if (response.status === 401) {
-    // A concurrent read may already have refreshed while this request was in
-    // flight. Never exchange the rotated grant a second time unnecessarily.
+    // Spotify explicitly rejected this bearer. A missing reply, timeout or
+    // server failure is not a rejection and must never replay a command.
+    const stillWanted = () => { current(); requireInterest(retrySignal); };
+    stillWanted();
     const latest = await storage.get('access_token');
-    current();
-    const renewed = latest && latest !== token ? latest : await refreshAccessToken({ signal });
-    current();
-    if (!read) {
-      throw spotifyError('command_not_replayed', 'Spotify refreshed your session. Use the control again if needed.', { status: 401 });
-    }
-    response = await send(renewed);
+    stillWanted();
+    // Another request may already have renewed this same account's bearer.
+    const renewed = latest && latest !== token ? latest : await refreshAccessToken({ signal: retrySignal });
+    response = await send(renewed, stillWanted); // recheck immediately before dispatch, after the cooldown gate
     current();
     if (response.status === 401) throw spotifyError('auth_required', 'Spotify rejected the renewed session. Reconnect Spotify.', { status: 401 });
   }
@@ -176,12 +175,11 @@ export async function getPlayerState({ signal } = {}) {
 }
 export const getDevices = ({ signal } = {}) => apiFetch('/me/player/devices', { signal });
 export const getQueue = ({ signal } = {}) => apiFetch('/me/player/queue', { signal });
-export const getUserProfile = ({ signal } = {}) => apiFetch('/me', { signal });
 
 function jsonWrite(method, body) {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
-export async function play(deviceId, uris, contextUri, offset) {
+export async function play(deviceId, uris, contextUri, offset, retrySignal) {
   const params = deviceId ? '?' + new URLSearchParams({ device_id: deviceId }) : '';
   let body;
   if (contextUri) {
@@ -195,21 +193,23 @@ export async function play(deviceId, uris, contextUri, offset) {
     }
     body = { uris };
   }
-  return apiFetch('/me/player/play' + params, body ? jsonWrite('PUT', body) : { method: 'PUT' });
+  return apiFetch('/me/player/play' + params, body ? jsonWrite('PUT', body) : { method: 'PUT' }, retrySignal);
 }
-export const pause = () => apiFetch('/me/player/pause', { method: 'PUT' });
-export const next = () => apiFetch('/me/player/next', { method: 'POST' });
-export const previous = () => apiFetch('/me/player/previous', { method: 'POST' });
-export const seek = positionMs => apiFetch('/me/player/seek?' + new URLSearchParams({ position_ms: positionMs }), { method: 'PUT' });
-export const setVolume = percent => apiFetch('/me/player/volume?' + new URLSearchParams({ volume_percent: percent }), { method: 'PUT' });
-export const setShuffle = state => apiFetch('/me/player/shuffle?' + new URLSearchParams({ state }), { method: 'PUT' });
-export const setRepeat = state => apiFetch('/me/player/repeat?' + new URLSearchParams({ state }), { method: 'PUT' });
-export const transferPlayback = (deviceId, shouldPlay = true) =>
-  apiFetch('/me/player', jsonWrite('PUT', { device_ids: [deviceId], play: shouldPlay }));
-export function addToQueue(uri, deviceId) {
+// An alarm's pause is revocable before dispatch as well as before a 401 retry.
+export const pause = (retrySignal, { cancelWithIntent = false } = {}) =>
+  apiFetch('/me/player/pause', { method: 'PUT', signal: cancelWithIntent ? retrySignal : undefined }, retrySignal);
+export const next = retrySignal => apiFetch('/me/player/next', { method: 'POST' }, retrySignal);
+export const previous = retrySignal => apiFetch('/me/player/previous', { method: 'POST' }, retrySignal);
+export const seek = (positionMs, retrySignal) => apiFetch('/me/player/seek?' + new URLSearchParams({ position_ms: positionMs }), { method: 'PUT' }, retrySignal);
+export const setVolume = (percent, retrySignal) => apiFetch('/me/player/volume?' + new URLSearchParams({ volume_percent: percent }), { method: 'PUT' }, retrySignal);
+export const setShuffle = (state, retrySignal) => apiFetch('/me/player/shuffle?' + new URLSearchParams({ state }), { method: 'PUT' }, retrySignal);
+export const setRepeat = (state, retrySignal) => apiFetch('/me/player/repeat?' + new URLSearchParams({ state }), { method: 'PUT' }, retrySignal);
+export const transferPlayback = (deviceId, shouldPlay = true, retrySignal) =>
+  apiFetch('/me/player', jsonWrite('PUT', { device_ids: [deviceId], play: shouldPlay }), retrySignal);
+export function addToQueue(uri, deviceId, retrySignal) {
   const params = new URLSearchParams({ uri });
   if (deviceId) params.set('device_id', deviceId);
-  return apiFetch('/me/player/queue?' + params, { method: 'POST' });
+  return apiFetch('/me/player/queue?' + params, { method: 'POST' }, retrySignal);
 }
 
 function boundedLimit(value, max) {
@@ -237,8 +237,8 @@ export async function checkSavedTracks(ids, { signal } = {}) {
   const params = trackParams(ids);
   return ids.length ? apiFetch('/me/library/contains?' + params, { signal }) : [];
 }
-export async function saveTrack(id) { return apiFetch('/me/library?' + trackParams([id]), { method: 'PUT' }); }
-export async function removeTrack(id) { return apiFetch('/me/library?' + trackParams([id]), { method: 'DELETE' }); }
+export async function saveTrack(id, retrySignal) { return apiFetch('/me/library?' + trackParams([id]), { method: 'PUT' }, retrySignal); }
+export async function removeTrack(id, retrySignal) { return apiFetch('/me/library?' + trackParams([id]), { method: 'DELETE' }, retrySignal); }
 export function getUserPlaylists(limit = 50, { signal } = {}) {
   return apiFetch('/me/playlists?limit=' + boundedLimit(limit, 50), { signal });
 }

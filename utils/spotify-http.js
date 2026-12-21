@@ -8,22 +8,36 @@ export function spotifyError(code, message, fields = {}) {
 export function requireInterest(signal) {
   if (signal?.aborted) throw spotifyError('cancelled', 'Playback read cancelled.');
 }
+// Spotify documents this exact plain-text Web API denial under User Management.
+// Do not infer an allowlist or subscription problem from arbitrary error prose.
+const allowlistHint = value => typeof value === 'string' &&
+  /^Check settings on https:\/\/developer\.spotify\.com\/dashboard, the user may not be registered\.?$/i.test(value.trim());
+
 export async function jsonOrNull(response) {
-  try { return await response.json(); } catch { return null; }
+  try {
+    if (response.status === 403) {
+      const text = await response.text();
+      return allowlistHint(text) ? {error:{reason:'USER_NOT_REGISTERED'}} : JSON.parse(text);
+    }
+    return await response.json();
+  } catch { return null; }
 }
 
 function reasonIn(body, response) {
   const reason = body?.error?.reason ?? body?.reason;
   if (typeof reason === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(reason)) return reason;
-  if (response.status === 403 && (/insufficient_scope/i.test(response.headers.get('WWW-Authenticate') || '') ||
-      /insufficient.*scope/i.test(body?.error?.message || ''))) return 'INSUFFICIENT_SCOPE';
+  if (response.status === 403) {
+    if (allowlistHint(body?.error?.message) || allowlistHint(body)) return 'USER_NOT_REGISTERED';
+    if (/(?:^Bearer\s+|,\s*)error\s*=\s*(?:"insufficient_scope"|insufficient_scope)(?=\s*(?:,|$))/i.test(response.headers.get('WWW-Authenticate') || '') ||
+        /^insufficient (?:client )?scope\.?$/i.test(body?.error?.message || '')) return 'INSUFFICIENT_SCOPE';
+  }
   return null;
 }
 
 export function responseError(response, body, oauth = false) {
   const status = response.status;
-  const reason = reasonIn(body, response);
-  const code = status >= 500 ? 'unavailable' : status === 403 ? 'forbidden' :
+  const reason = oauth ? null : reasonIn(body, response);
+  const code = status >= 500 ? 'unavailable' : status === 403 ? (oauth ? 'authorization_forbidden' : 'forbidden') :
     status === 404 ? 'not_found' : 'request_failed';
   // Never echo an Accounts response body, which can contain grant details.
   const detail = !oauth && typeof body?.error?.message === 'string'
@@ -50,45 +64,85 @@ function retryDelay(header, now) {
   return DEFAULT_DELAY;
 }
 
-function featureFor(url, method = 'GET') {
-  if (method !== 'GET') return 'other';
+// Personal quota buckets are unpublished. Block the observed endpoint, not a
+// guessed group. Only stable route names belong in storage, never URLs, IDs or queries.
+const WEB = 'web-api', ACCOUNTS = 'accounts', ENDPOINT = 'endpoint', LEGACY = 'legacy';
+const FEATURES = new Map(Object.entries({
+  'GET /v1/me/player':'player', 'PUT /v1/me/player':'transfer',
+  'GET /v1/me/player/queue':'queue', 'POST /v1/me/player/queue':'add-to-queue',
+  'GET /v1/me/player/devices':'devices', 'GET /v1/me/library/contains':'saved',
+  'PUT /v1/me/library':'save', 'DELETE /v1/me/library':'remove',
+  'GET /v1/me/playlists':'playlists', 'GET /v1/search':'search',
+  'PUT /v1/me/player/play':'play', 'PUT /v1/me/player/pause':'pause',
+  'POST /v1/me/player/next':'next', 'POST /v1/me/player/previous':'previous',
+  'PUT /v1/me/player/seek':'seek', 'PUT /v1/me/player/volume':'volume',
+  'PUT /v1/me/player/shuffle':'shuffle', 'PUT /v1/me/player/repeat':'repeat',
+}));
+const knownFeatures = new Set([...FEATURES.values(), 'playlist-items']);
+function routeFor(url, method = 'GET') {
   const target = new URL(url);
-  if (target.origin !== 'https://api.spotify.com') return 'other';
-  switch (target.pathname) {
-    case '/v1/me/player': return 'player';
-    case '/v1/me/player/queue': return 'queue';
-    case '/v1/me/library/contains': return 'saved';
-    default: return 'other';
-  }
+  method = method.toUpperCase(); // Fetch normalizes standard method names on the wire.
+  if (target.origin === 'https://accounts.spotify.com') return {service:ACCOUNTS, feature:'authorization'};
+  if (target.origin !== 'https://api.spotify.com') throw spotifyError('invalid_request', 'Unknown Spotify service.');
+  const feature = method === 'GET' && /^\/v1\/playlists\/[^/]+\/items$/.test(target.pathname) ? 'playlist-items' :
+    FEATURES.get(method + ' ' + target.pathname);
+  return {service:WEB, feature:feature ?? null};
 }
-
-function quotaPriority(info) {
-  if (info.reason === 'QUOTA_EXCEEDED') return info.quotaScope === 'player' ? 3 : 2;
-  return info.reason ? 1 : 0;
+function gateKey(record) {
+  return record.limitScope === ENDPOINT ? ENDPOINT + ':' + record.quotaFeature : record.limitScope;
 }
 
 export function createSpotifyTransport() {
-  let cooldown = null, hydrate = null, saves = Promise.resolve();
-  function remaining() { return Math.max(0, (cooldown?.retryAt || 0) - Date.now()); }
-  async function rateInfo() {
-    if (!hydrate) {
-      hydrate = storage.get(COOLDOWN_KEY).then(saved => {
-        if (Number.isSafeInteger(saved?.retryAt)) cooldown = saved;
-      }).catch(err => { hydrate = null; throw err; });
+  const gates = new Map();
+  let hydrate, saves = Promise.resolve();
+  function remember(record) {
+    const key = gateKey(record);
+    const previous = gates.get(key);
+    if (!previous || previous.retryAt <= record.retryAt) gates.set(key, record);
+  }
+  function restore(saved) {
+    const now = Date.now();
+    if (saved?.version === 2 && Array.isArray(saved.gates)) {
+      for (const item of saved.gates) {
+        if (!Number.isSafeInteger(item?.retryAt) || item.retryAt <= now) continue;
+        if (item.limitScope === ENDPOINT ? knownFeatures.has(item.quotaFeature) :
+            [WEB, ACCOUNTS, LEGACY].includes(item.limitScope)) remember(item);
+      }
+    } else if (Number.isSafeInteger(saved?.retryAt) && saved.retryAt > now) {
+      // Older workers merged concurrent limits from both services. The original
+      // scope is unknowable: preserve that single deadline until it expires,
+      // without turning a waiting endpoint into the source of a quota error.
+      remember({limitScope:LEGACY, quotaScope:'other', quotaFeature:'unknown', reason:null, retryAt:saved.retryAt});
+      if (saved.reason === 'QUOTA_EXCEEDED' && ['player','queue','saved'].includes(saved.quotaFeature)) {
+        remember({...saved, limitScope:ENDPOINT});
+      }
     }
+  }
+  function matching(route, now = Date.now()) {
+    // Specific quota evidence takes precedence for this exact endpoint (so its
+    // passive reads stop), while the longest *applicable* deadline is honored.
+    const keys = [LEGACY, route.service];
+    if (route.service === WEB && route.feature) keys.push(ENDPOINT + ':' + route.feature);
+    let source, retryAt = 0;
+    for (const key of keys) {
+      const item = gates.get(key);
+      if (item?.retryAt > now) { source = item; retryAt = Math.max(retryAt, item.retryAt); }
+    }
+    return source ? {...source, retryAt, retryAfterMs:retryAt - now} : null;
+  }
+  const remaining = () => matching({service:WEB})?.retryAfterMs || 0;
+  async function rateInfo(route = {service:WEB}) {
+    if (!hydrate) hydrate = storage.get(COOLDOWN_KEY).then(restore).catch(err => { hydrate = null; throw err; });
     await hydrate;
-    const ms = remaining();
-    return ms > 0 ? { ...cooldown, retryAfterMs: ms } : null;
+    return matching(route);
   }
   function rateError(info) {
-    return spotifyError('rate_limited', 'Spotify is limiting requests.', { status: 429, ...info });
-  }
-  async function guard() {
-    const info = await rateInfo();
-    if (info) throw rateError(info);
+    return spotifyError('rate_limited', 'Spotify is limiting requests.', {status:429, ...info});
   }
   async function request(url, options = {}, beforeSend) {
-    await guard();
+    const route = routeFor(url, options.method);
+    const blocked = await rateInfo(route);
+    if (blocked) throw rateError(blocked);
     beforeSend?.(); // an account may have disconnected while reading the persisted gate
     let response;
     try {
@@ -107,33 +161,24 @@ export function createSpotifyTransport() {
     if (response.status === 429) {
       const body = await jsonOrNull(response);
       const now = Date.now();
-      const active = remaining() > 0 ? cooldown : null;
-      const quotaFeature = featureFor(url, options.method);
-      const origin = {
-        retryAt: now + retryDelay(response.headers.get('Retry-After'), now),
-        reason: reasonIn(body, response),
-        quotaScope: quotaFeature === 'player' ? 'player' : 'other',
-        quotaFeature
+      const reason = reasonIn(body, response);
+      const specific = route.service === WEB && reason === 'QUOTA_EXCEEDED' && route.feature;
+      const record = {
+        limitScope:specific ? ENDPOINT : route.service,
+        quotaScope:specific && route.feature === 'player' ? 'player' : 'other',
+        quotaFeature:route.feature ?? 'unknown', reason,
+        retryAt:now + retryDelay(response.headers.get('Retry-After'), now),
       };
-      // A gated request is not evidence that its own feature exhausted quota.
-      // For overlapping responses, honor the longest deadline but keep a true
-      // QUOTA_EXCEEDED report ahead of ordinary throttling (player first).
-      const keepActive = active && (
-        quotaPriority(active) > quotaPriority(origin) ||
-        (quotaPriority(active) === quotaPriority(origin) && active.retryAt >= origin.retryAt)
-      );
-      cooldown = {
-        ...(keepActive ? active : origin),
-        retryAt: Math.max(active?.retryAt || 0, origin.retryAt)
-      };
-      // Chrome local storage survives MV3 worker eviction. Even if storage is
-      // unavailable, keep the in-memory deadline and surface the actual 429.
-      const record = cooldown;
-      saves = saves.then(() => storage.set(COOLDOWN_KEY, record)).catch(() => {});
+      remember(record);
+      // Serialize snapshots in observation order; a shorter, concurrent 429 may
+      // not erase a prior deadline. In-memory protection survives a failed write.
+      const snapshot = {version:2, gates:[...gates.values()].filter(g => g.retryAt > now)};
+      saves = saves.then(() => storage.set(COOLDOWN_KEY, snapshot)).catch(() => {});
       await saves;
-      // Direct responders must see their own feature/reason even if another
-      // in-flight endpoint set the longer global cool-off.
-      throw rateError({ ...origin, retryAt: cooldown.retryAt, retryAfterMs: remaining() });
+      // Report the direct response's reason, but the actual deadline for its route.
+      const checkedAt = Date.now();
+      const retryAt = matching(route, checkedAt)?.retryAt ?? record.retryAt;
+      throw rateError({...record, retryAt, retryAfterMs:Math.max(0, retryAt - checkedAt)});
     }
     return response;
   }
