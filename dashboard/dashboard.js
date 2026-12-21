@@ -1,17 +1,10 @@
-import { esc, safeImg, fmt } from '../utils/dom.js';
+import { esc, safeImg, safeUrl, fmt } from '../utils/dom.js';
 import { energyProxy } from '../utils/analytics.js';
+import { initTheme } from '../utils/theme.js';
 
 const $ = id => document.getElementById(id);
 
-// --- Theme: apply stored value + live-sync when changed in the popup ---
-chrome.storage.local.get('theme', r => {
-  document.documentElement.dataset.theme = r.theme || 'default';
-});
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.theme) {
-    document.documentElement.dataset.theme = changes.theme.newValue || 'default';
-  }
-});
+initTheme();
 
 let port = null;
 let portAlive = false;
@@ -32,9 +25,6 @@ function connectPort() {
     reconnectDelay = 1000;
     handleMessage(msg);
   });
-
-  // Small delay to ensure port is fully connected before requesting data
-  setTimeout(requestAll, 100);
 }
 
 function send(msg) {
@@ -47,22 +37,24 @@ let currentState = null;
 let analyticsData = null;
 let historyData = null;
 let currentRange = 'short_term'; // active Top Artists/Tracks time window
+const defaultAuthNote = $('dash-auth-note').textContent;
+const apiWarnings = new Map();
 
 setLoadingStates();
 connectPort();
 
-function requestAll() {
+function requestAll(force = false) {
   const actions = [
-    'get-analytics',
-    'get-devices',
-    'get-history',
-    'get-music-memory',
-    'get-friends',
-    'get-vibe-sync',
-    'get-liked-songs'
+    ['get-analytics', {}],
+    ['get-devices', {}],
+    ['get-history', { force }],
+    ['get-music-memory', {}],
+    ['get-friends', { force }],
+    ['get-vibe-sync', { force }],
+    ['get-liked-songs', {}]
   ];
-  actions.forEach((action, i) => {
-    setTimeout(() => send({ action }), i * 50);
+  actions.forEach(([action, extra], i) => {
+    setTimeout(() => send({ action, ...extra }), i * 50);
   });
 }
 
@@ -73,6 +65,39 @@ function setLoadingStates() {
   $('listen-log').innerHTML = l;
   $('heatmap').innerHTML = l;
   $('device-list').innerHTML = l;
+}
+
+function clearAnalyticsView() {
+  analyticsData = null;
+  historyData = null;
+  $('h-stat-min').textContent = '0';
+  $('h-stat-streak').textContent = '0d';
+  $('h-stat-skips').textContent = '0';
+  $('h-stat-artists').textContent = '0';
+  renderEnergyChart([]);
+  renderHeatmap(new Array(24).fill(0));
+  renderTopArtists([]);
+  renderTopTracks([]);
+  renderLog([]);
+  renderSessionVibe([]);
+  renderAlbumMosaic([], []);
+  renderTasteProfile([]);
+  renderMusicMemory(null);
+}
+
+function resetDashboardView() {
+  currentState = null;
+  apiWarnings.clear();
+  showNotice('api-warning');
+  showNotice('connection-warning');
+  setLoadingStates();
+  clearAnalyticsView();
+  renderHero(null);
+  renderLibraryStats(null);
+  renderDevices({ devices: [] });
+  renderFriends({ friends: [] });
+  renderVibeSync({ friends: [], myEnergy: null });
+  $('share-preview').classList.remove('active');
 }
 
 function safe(fn, label) {
@@ -86,7 +111,8 @@ $('refresh-all').addEventListener('click', () => {
   setLoadingStates();
   currentRange = 'short_term';
   syncRangeToggles();
-  requestAll();
+  showApiWarning('Top artists and tracks');
+  requestAll(true);
 });
 
 // --- Top-items time range toggle (4W / 6M / All) ---
@@ -96,7 +122,9 @@ $('refresh-all').addEventListener('click', () => {
 
 function syncRangeToggles() {
   document.querySelectorAll('[data-range-toggle] .range-btn').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.range === currentRange);
+    const active = btn.dataset.range === currentRange;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
   });
 }
 
@@ -106,6 +134,7 @@ document.querySelectorAll('[data-range-toggle]').forEach(toggle => {
     if (!btn || btn.dataset.range === currentRange) return;
     currentRange = btn.dataset.range;
     syncRangeToggles();
+    showApiWarning('Top artists and tracks');
     if (currentRange === 'short_term' && historyData?.topArtists) {
       // Already have the 4-week data from the history payload — no round trip.
       renderTopArtists(historyData.topArtists);
@@ -120,14 +149,31 @@ document.querySelectorAll('[data-range-toggle]').forEach(toggle => {
 
 // --- Messages ---
 
+function showNotice(id, message = '') {
+  const notice = $(id);
+  notice.textContent = message;
+  notice.classList.toggle('hidden', !message);
+}
+
+function showConnection(connected) {
+  $('dash-connecting').classList.add('hidden');
+  $('dash-auth').classList.toggle('hidden', connected);
+  const main = $('dash-main');
+  const wasHidden = main.classList.contains('hidden');
+  main.classList.toggle('hidden', !connected);
+  if (connected && wasHidden) drawEnergyChart();
+  if (!connected) $('share-preview').classList.remove('active');
+}
+
 function handleMessage(msg) {
   switch (msg.type) {
     case 'auth-success':
-      $('dash-auth')?.classList.add('hidden');
-      $('dash-main')?.classList.remove('hidden');
+      showConnection(true);
       requestAll();
       break;
     case 'state':
+      showNotice('connection-warning');
+      showApiWarning('Playback');
       currentState = msg.data;
       safe(() => renderHero(msg.data), 'hero');
       break;
@@ -154,22 +200,18 @@ function handleMessage(msg) {
       safe(() => renderLog(msg.data.history), 'log');
       safe(() => renderSessionVibe(msg.data.energyCurve), 'vibe');
       safe(() => renderAlbumMosaic(msg.data.history, msg.data.topTracks), 'mosaic');
-      // Use energy proxy for taste profile (audio-features deprecated)
-      if (msg.data.topTracks?.length) {
-        safe(() => renderTasteProfile(msg.data.topTracks), 'taste');
-      }
-      if (msg.data.errors?.length) {
-        console.warn('[ShardTune]', msg.data.errors);
-        showApiWarning(msg.data.errors);
-      }
+      safe(() => renderTasteProfile(msg.data.topTracks), 'taste');
+      showApiWarning('Listening history and 4-week rankings', msg.data.errors);
       break;
     case 'top-items':
       // Ignore a stale response if the user toggled again before it arrived.
       if (msg.data?.range !== currentRange) break;
       safe(() => renderTopArtists(msg.data.topArtists), 'artists-range');
       safe(() => renderTopTracks(msg.data.topTracks), 'tracks-range');
+      showApiWarning('Top artists and tracks', msg.data.errors);
       break;
     case 'devices':
+      showApiWarning('Devices', msg.data?.error ? [msg.data.error] : undefined);
       safe(() => renderDevices(msg.data), 'devices');
       break;
     case 'friends':
@@ -185,11 +227,24 @@ function handleMessage(msg) {
       // Audio features deprecated for new apps - use energy proxy instead
       break;
     case 'liked-songs':
+      showApiWarning('Liked songs', msg.data?.error ? [msg.data.error] : undefined);
       safe(() => renderLibraryStats(msg.data), 'library');
       break;
+    case 'connection-error':
+      $('dash-connecting').classList.add('hidden');
+      showNotice('connection-warning', msg.data);
+      break;
+    case 'error':
+      showApiWarning('Playback', [msg.data.message]);
+      break;
+    case 'analytics-cleared':
+      clearAnalyticsView();
+      break;
     case 'auth-required':
-      $('dash-auth')?.classList.remove('hidden');
-      $('dash-main')?.classList.add('hidden');
+      $('dash-auth-note').textContent = msg.data || defaultAuthNote;
+      showNotice('connection-warning');
+      resetDashboardView();
+      showConnection(false);
       break;
   }
 }
@@ -198,43 +253,43 @@ function hasApiData(d) {
   return d && (d.energyCurve?.length || d.topArtists?.length || d.topTracks?.length || d.history?.length);
 }
 
-function showApiWarning(errors) {
-  if (!errors.some(e => e.includes('403'))) return;
-  let b = $('api-warning');
-  if (!b) {
-    b = document.createElement('div');
-    b.id = 'api-warning';
-    b.className = 'api-warning';
-    document.querySelector('.bento').before(b);
+function showApiWarning(section, errors) {
+  if (errors?.length) {
+    apiWarnings.set(section, `${section}: ${errors.join(' · ')}`);
+  } else if (!apiWarnings.delete(section)) {
+    return;
   }
-  b.innerHTML = '<strong>Some Spotify API calls returned 403</strong><br>Try logging out and reconnecting from the popup.';
+  showNotice('api-warning', [...apiWarnings.values()].join(' · '));
 }
 
 // === Hero ===
 
 function renderHero(state) {
+  const art = $('hero-art-img');
   if (!state?.item) {
     $('hero-track').textContent = 'Not playing';
     $('hero-artist').textContent = 'Open Spotify on a device';
     $('hero-album').textContent = '';
-    $('hero-art-img').style.display = 'none';
+    art.removeAttribute('src');
+    art.style.display = 'none';
     $('hero-art-placeholder').style.display = 'flex';
     return;
   }
-
-  $('dash-auth')?.classList.add('hidden');
-  $('dash-main')?.classList.remove('hidden');
 
   const t = state.item;
   $('hero-track').textContent = t.name || 'Unknown';
   $('hero-artist').textContent = t.artists?.map(a => a.name).join(', ') || '';
   $('hero-album').textContent = t.album?.name || '';
 
-  const url = t.album?.images?.[0]?.url;
+  const url = safeUrl(t.album?.images?.[0]?.url);
   if (url) {
-    $('hero-art-img').src = url;
-    $('hero-art-img').style.display = 'block';
+    art.src = url;
+    art.style.display = 'block';
     $('hero-art-placeholder').style.display = 'none';
+  } else {
+    art.removeAttribute('src');
+    art.style.display = 'none';
+    $('hero-art-placeholder').style.display = 'flex';
   }
 }
 
@@ -269,8 +324,16 @@ function animateVal(el, target) {
 // === Energy Waveform ===
 
 let waveformBars = [];
+let energyChartData;
 
 function renderEnergyChart(data) {
+  energyChartData = data ?? [];
+  drawEnergyChart();
+}
+
+function drawEnergyChart() {
+  if (!energyChartData || $('dash-main').classList.contains('hidden')) return;
+  const data = energyChartData;
   const canvas = $('energy-chart');
   const wrap = canvas.parentElement;
   const tip = $('waveform-tooltip');
@@ -295,8 +358,6 @@ function renderEnergyChart(data) {
   const rect = wrap.getBoundingClientRect();
   canvas.width = rect.width * dpr;
   canvas.height = rect.height * dpr;
-  canvas.style.width = rect.width + 'px';
-  canvas.style.height = rect.height + 'px';
 
   const ctx = canvas.getContext('2d');
   ctx.scale(dpr, dpr);
@@ -309,14 +370,12 @@ function renderEnergyChart(data) {
 
   ctx.clearRect(0, 0, W, H);
 
-  // Theme-aware bar color: read the data-viz RGB triple from CSS so the
-  // waveform follows the active theme (green default, olive/ochre/grey themes).
-  const dataRgb = getComputedStyle(document.documentElement)
-    .getPropertyValue('--data-rgb').trim() || '29,185,84';
+  const palette = getComputedStyle(document.documentElement);
+  ctx.fillStyle = palette.getPropertyValue('--accent').trim();
 
   const n = data.length;
   const gap = Math.min(2, plotW / n * 0.15);
-  const barW = Math.max(2, (plotW - (n - 1) * gap) / n);
+  const barW = (plotW - (n - 1) * gap) / n;
   waveformBars = [];
 
   for (let i = 0; i < n; i++) {
@@ -325,20 +384,17 @@ function renderEnergyChart(data) {
     const barH = Math.max(2, pct * halfH);
     const x = pad + i * (barW + gap);
 
-    // Energy drives opacity (0.45→1.0) instead of a green ramp.
-    ctx.fillStyle = `rgba(${dataRgb},${(0.45 + pct * 0.55).toFixed(2)})`;
-
+    const opacity = 0.45 + pct * 0.55;
+    ctx.globalAlpha = opacity;
     ctx.fillRect(x, centerY - barH, barW, barH);
-    ctx.globalAlpha = 0.5;
+    ctx.globalAlpha = opacity * 0.5;
     ctx.fillRect(x, centerY + 1, barW, barH * 0.6);
-    ctx.globalAlpha = 1;
-
-    /* energy-bar glow removed — Clean Swiss */
 
     waveformBars.push({ x, w: barW, label: e.label, value: e.value });
   }
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = palette.getPropertyValue('--line').trim();
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(pad, centerY);
@@ -380,7 +436,7 @@ function renderHeatmap(hours) {
     const intensity = val > 0 ? 0.15 + (val / max) * 0.85 : 0.04;
     const h = String(i).padStart(2, '0');
     const tip = `${h}:00 · ${val} play${val !== 1 ? 's' : ''}`;
-    return `<div class="peak-cell" style="background:rgba(var(--data-rgb),${intensity})" data-tip="${tip}"></div>`;
+    return `<div class="peak-cell" style="background:${heatColor(intensity)}" data-tip="${tip}"></div>`;
   }).join('');
 
   c.innerHTML = `
@@ -427,11 +483,11 @@ function renderSessionVibe(energyData) {
   else if (range < 15) desc += ' · consistent mood';
 
   const bars = [
-    { label: 'Avg', value: avg, color: 'var(--green)' },
-    { label: 'Peak', value: max, color: '#22d3ee' },
-    { label: 'Low', value: min, color: '#8b5cf6' },
-    { label: 'Range', value: range, color: 'var(--amber)' },
-    { label: 'Spread', value: Math.min(variance, 100), color: '#f472b6' }
+    { label: 'Avg', value: avg, color: 'var(--accent)' },
+    { label: 'Peak', value: max, color: 'var(--ink)' },
+    { label: 'Low', value: min, color: 'var(--dim)' },
+    { label: 'Range', value: range, color: 'var(--warn)' },
+    { label: 'Spread', value: Math.min(variance, 100), color: 'var(--muted)' }
   ];
 
   c.innerHTML = `
@@ -533,8 +589,11 @@ function renderTopTracks(tracks) {
 
 function renderDevices(data) {
   const c = $('device-list');
-  if (!data?.devices?.length) {
-    c.innerHTML = '<div class="empty-panel">No devices found</div>';
+  const devices = (data?.devices || []).filter(d => !d.is_restricted);
+  if (!devices.length) {
+    c.innerHTML = data?.error
+      ? '<div class="empty-panel">Devices unavailable</div>'
+      : '<div class="empty-panel">No devices found</div>';
     return;
   }
 
@@ -544,7 +603,7 @@ function renderDevices(data) {
     Speaker: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="20" height="20"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><circle cx="12" cy="6" r="1"/></svg>'
   };
 
-  c.innerHTML = data.devices.map(d => {
+  c.innerHTML = devices.map(d => {
     const icon = icons[d.type] || icons.Computer;
     return `<div class="device-row ${d.is_active ? 'active' : ''}">
       <div class="dev-icon">${icon}</div>
@@ -642,16 +701,16 @@ function timeAgo(ts) {
   return `${Math.floor(h / 24)}d`;
 }
 
-$('friends-refresh').addEventListener('click', () => {
+ $('friends-refresh').addEventListener('click', () => {
   $('friends-list').innerHTML = '<div class="empty-panel">Loading...</div>';
-  send({ action: 'get-friends' });
+  send({ action: 'get-friends', force: true });
 });
 
 // === Vibe Sync ===
 
-$('vibe-refresh').addEventListener('click', () => {
+ $('vibe-refresh').addEventListener('click', () => {
   $('vibe-sync').innerHTML = '<div class="empty-panel">Loading...</div>';
-  send({ action: 'get-vibe-sync' });
+  send({ action: 'get-vibe-sync', force: true });
 });
 
 function vibeMood(energy) {
@@ -726,7 +785,7 @@ function renderVibeSync(data) {
   const myData = {
     energy: data.myEnergy,
     artist: data.myArtist || '',
-    hour: data.myHour || new Date().getHours()
+    hour: data.myHour ?? new Date().getHours()
   };
 
   c.innerHTML = data.friends.map(f => {
@@ -744,7 +803,7 @@ function renderVibeSync(data) {
     const friendData = {
       energy: f.energy,
       artist: f.artist || '',
-      hour: f.hour || myData.hour
+      hour: f.hour ?? myData.hour
     };
 
     const score = calculateVibeScore(myData, friendData);
@@ -922,8 +981,8 @@ function buildMemoryGrid(mem, maxPlays) {
     html += `<div class="mm-day-label">${DAYS[d]}</div>`;
     for (let h = 0; h < 24; h++) {
       const slot = mem[d * 24 + h];
-      const intensity = slot.plays > 0 ? 0.2 + (slot.plays / maxPlays) * 0.8 : 0.04;
-      const color = slot.plays > 0 ? `rgba(var(--data-rgb),${intensity})` : 'var(--elevated)';
+      const intensity = slot.plays > 0 ? 0.2 + (slot.plays / maxPlays) * 0.8 : 0;
+      const color = heatColor(intensity);
       const tip = `${DAYS[d]} ${String(h).padStart(2, '0')}:00 · ${slot.plays} play${slot.plays !== 1 ? 's' : ''}`;
 
       html += `<div class="mm-cell" style="background:${color}" data-tip="${tip}"></div>`;
@@ -936,12 +995,9 @@ function buildMemoryGrid(mem, maxPlays) {
   html += `<div class="mm-legend">
     <span class="mm-legend-label">Less</span>
     <div class="mm-legend-scale">
-      <div class="mm-legend-cell" style="background:var(--elevated)"></div>
-      <div class="mm-legend-cell" style="background:rgba(var(--data-rgb),0.2)"></div>
-      <div class="mm-legend-cell" style="background:rgba(var(--data-rgb),0.4)"></div>
-      <div class="mm-legend-cell" style="background:rgba(var(--data-rgb),0.6)"></div>
-      <div class="mm-legend-cell" style="background:rgba(var(--data-rgb),0.8)"></div>
-      <div class="mm-legend-cell" style="background:rgba(var(--data-rgb),1.0)"></div>
+      ${[0, 0.2, 0.4, 0.6, 0.8, 1].map(intensity =>
+        `<div class="mm-legend-cell" style="background:${heatColor(intensity)}"></div>`
+      ).join('')}
     </div>
     <span class="mm-legend-label">More</span>
   </div>`;
@@ -965,8 +1021,6 @@ function renderTasteProfile(tracks) {
   const minEnergy = Math.min(...energies);
   const range = maxEnergy - minEnergy;
 
-  // Calculate avg popularity and duration
-  const avgPopularity = Math.round(tracks.reduce((s, t) => s + (t.popularity || 50), 0) / tracks.length);
   const avgDuration = Math.round(tracks.reduce((s, t) => s + (t.duration_ms || 0), 0) / tracks.length / 1000);
   const explicitCount = tracks.filter(t => t.explicit).length;
   const explicitPct = Math.round((explicitCount / tracks.length) * 100);
@@ -979,10 +1033,9 @@ function renderTasteProfile(tracks) {
   else { mood = 'Chill'; moodDesc = 'Relaxed and mellow'; }
 
   const bars = [
-    { label: 'Energy', value: avgEnergy, color: 'var(--green)' },
-    { label: 'Popularity', value: avgPopularity, color: '#22d3ee' },
-    { label: 'Explicit', value: explicitPct, color: 'var(--amber)' },
-    { label: 'Variety', value: Math.min(range * 2, 100), color: '#8b5cf6' }
+    { label: 'Energy estimate', value: avgEnergy, color: 'var(--accent)' },
+    { label: 'Explicit', value: explicitPct, color: 'var(--warn)' },
+    { label: 'Variety', value: Math.min(Math.round(range * 2), 100), color: 'var(--muted)' }
   ];
 
   c.innerHTML = `
@@ -996,7 +1049,7 @@ function renderTasteProfile(tracks) {
     <div class="taste-summary">
       <div class="taste-stat">
         <div class="taste-stat-val">${avgEnergy}%</div>
-        <div class="taste-stat-label">AVG ENERGY</div>
+        <div class="taste-stat-label">AVG ENERGY EST.</div>
       </div>
       <div class="taste-stat">
         <div class="taste-stat-val">${avgDuration}s</div>
@@ -1017,7 +1070,10 @@ function renderLibraryStats(data) {
   const badge = $('library-count');
 
   if (!data?.items?.length) {
-    c.innerHTML = '<div class="empty-panel">No liked songs found</div>';
+    badge.textContent = '';
+    c.innerHTML = data?.error
+      ? '<div class="empty-panel">Liked songs unavailable</div>'
+      : '<div class="empty-panel">No liked songs found</div>';
     return;
   }
 
@@ -1026,12 +1082,14 @@ function renderLibraryStats(data) {
   if (badge) badge.textContent = `${total} tracks`;
 
   // Calculate stats
-  const addedThisMonth = items.filter(i => {
-    const added = new Date(i.added_at);
-    const monthAgo = new Date();
-    monthAgo.setMonth(monthAgo.getMonth() - 1);
-    return added > monthAgo;
-  }).length;
+  const thisMonth = new Date();
+  const monthAgo = new Date(thisMonth);
+  const day = monthAgo.getDate();
+  monthAgo.setDate(1);
+  monthAgo.setMonth(monthAgo.getMonth() - 1);
+  monthAgo.setDate(Math.min(day, new Date(monthAgo.getFullYear(), monthAgo.getMonth() + 1, 0).getDate()));
+  const addedThisMonth = items.filter(i => new Date(i.added_at) > monthAgo).length;
+  const isSample = total > items.length;
 
   const uniqueArtists = new Set();
   items.forEach(i => {
@@ -1056,6 +1114,7 @@ function renderLibraryStats(data) {
         <div class="library-stat-label">UNIQUE ARTISTS</div>
       </div>
     </div>
+    ${isSample ? `<p class="hint" style="text-align:center;margin-top:8px">Stats based on the latest ${items.length} of ${total} liked songs.</p>` : ''}
     <div class="library-recent">
       <div class="library-recent-title">Recently Added</div>
       ${recent.map(i => {
@@ -1091,26 +1150,37 @@ $('share-preview').addEventListener('click', e => {
   if (e.target === $('share-preview')) $('share-preview').classList.remove('active');
 });
 
+let shareArtwork;
+
 function renderShareCard() {
   const canvas = $('share-canvas');
   const ctx = canvas.getContext('2d');
+  const palette = getComputedStyle(document.documentElement);
+  const theme = name => palette.getPropertyValue(name).trim();
+  const accent = theme('--accent');
+  const ink = theme('--ink');
+  const muted = theme('--muted');
+  const line = theme('--line');
+  const font = theme('--font');
+  const mono = theme('--mono');
+  shareArtwork = null;
   ctx.imageSmoothingEnabled = false;
 
-  ctx.fillStyle = '#08080a';
+  ctx.fillStyle = theme('--bg');
   ctx.fillRect(0, 0, 600, 340);
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.strokeStyle = line;
   ctx.lineWidth = 2;
   ctx.strokeRect(1, 1, 598, 338);
 
-  ctx.strokeStyle = '#1db954';
+  ctx.strokeStyle = accent;
   ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(0, 10); ctx.lineTo(0, 0); ctx.lineTo(10, 0); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(590, 0); ctx.lineTo(600, 0); ctx.lineTo(600, 10); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(0, 330); ctx.lineTo(0, 340); ctx.lineTo(10, 340); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(590, 340); ctx.lineTo(600, 340); ctx.lineTo(600, 330); ctx.stroke();
 
-  ctx.fillStyle = '#1db954';
+  ctx.fillStyle = accent;
   ctx.fillRect(20, 20, 6, 20);
   ctx.fillRect(30, 14, 6, 32);
   ctx.fillRect(40, 22, 6, 16);
@@ -1118,73 +1188,74 @@ function renderShareCard() {
   ctx.fillRect(50, 26, 4, 8);
   ctx.globalAlpha = 1;
 
-  ctx.font = '600 12px "Inter Tight"';
-  ctx.fillStyle = '#1db954';
+  ctx.font = `600 12px ${font}`;
   ctx.fillText('SHARDTUNE', 62, 36);
 
   const track = currentState?.item;
   if (track) {
-    ctx.font = '600 24px "Inter Tight"';
-    ctx.fillStyle = '#f0f0f2';
-    ctx.fillText(trunc(track.name || 'Unknown', 28), 20, 90);
+    ctx.font = `600 24px ${theme('--display')}`;
+    ctx.fillStyle = ink;
+    ctx.fillText(trunc(track.name || 'Unknown', 28), 20, 90, 422);
 
-    ctx.font = '15px "Inter Tight"';
-    ctx.fillStyle = '#a0a0aa';
-    ctx.fillText(track.artists?.map(a => a.name).join(', ') || '', 20, 115);
+    ctx.font = `15px ${font}`;
+    ctx.fillStyle = muted;
+    ctx.fillText(track.artists?.map(a => a.name).join(', ') || '', 20, 115, 422);
 
-    ctx.font = '12px "Inter Tight"';
-    ctx.fillStyle = '#55555e';
-    ctx.fillText(track.album?.name || '', 20, 138);
+    ctx.font = `12px ${font}`;
+    ctx.fillText(track.album?.name || '', 20, 138, 422);
   }
 
-  ctx.fillStyle = 'rgba(255,255,255,0.04)';
+  ctx.fillStyle = line;
   ctx.fillRect(20, 158, 560, 1);
 
   if (analyticsData?.session) {
     const s = analyticsData.session;
     const stats = [
-      { label: 'MINUTES', val: Math.round(s.totalListenMs / 60000), color: '#1db954' },
-      { label: 'SKIPS', val: s.skips, color: '#f0f0f2' },
-      { label: 'ARTISTS', val: s.artistCount, color: '#f0f0f2' }
+      { label: 'MINUTES', val: Math.round(s.totalListenMs / 60000), color: accent },
+      { label: 'SKIPS', val: s.skips, color: ink },
+      { label: 'ARTISTS', val: s.artistCount, color: ink }
     ];
 
     stats.forEach((stat, i) => {
       const x = 20 + i * 180;
-      ctx.font = '600 30px "IBM Plex Mono"';
+      ctx.font = `600 30px ${mono}`;
       ctx.fillStyle = stat.color;
       ctx.fillText(String(stat.val), x, 210);
 
-      ctx.font = '600 9px "IBM Plex Mono"';
-      ctx.fillStyle = '#55555e';
+      ctx.font = `600 9px ${mono}`;
+      ctx.fillStyle = muted;
       ctx.fillText(stat.label, x, 228);
     });
   }
 
   if (analyticsData?.streak) {
-    ctx.font = '600 30px "IBM Plex Mono"';
-    ctx.fillStyle = '#f59e0b';
+    ctx.font = `600 30px ${mono}`;
+    ctx.fillStyle = theme('--warn');
     ctx.fillText(`${analyticsData.streak.count}d`, 20, 290);
 
-    ctx.font = '600 9px "IBM Plex Mono"';
-    ctx.fillStyle = '#92400e';
+    ctx.font = `600 9px ${mono}`;
+    ctx.fillStyle = muted;
     ctx.fillText('STREAK', 20, 306);
   }
 
-  ctx.font = '10px "IBM Plex Mono"';
-  ctx.fillStyle = '#33333a';
+  ctx.font = `10px ${mono}`;
+  ctx.fillStyle = muted;
   ctx.fillText('shardtune · shard ecosystem', 380, 325);
 
-  if (track?.album?.images?.[0]?.url) {
+  const artUrl = safeUrl(track?.album?.images?.[0]?.url);
+  if (artUrl) {
     const img = new Image();
+    shareArtwork = img;
     img.crossOrigin = 'anonymous';
     img.onload = () => {
+      if (shareArtwork !== img) return;
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(img, 454, 56, 128, 128);
-      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.strokeStyle = line;
       ctx.lineWidth = 2;
       ctx.strokeRect(454, 56, 128, 128);
     };
-    img.src = track.album.images[0].url;
+    img.src = artUrl;
   }
 }
 
@@ -1220,16 +1291,22 @@ $('export-json-btn').addEventListener('click', () => {
 
 // === Helpers ===
 
+function heatColor(intensity) {
+  return `color-mix(in srgb, var(--accent) ${intensity * 100}%, var(--inset))`;
+}
+
 function trunc(s, n) {
   return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
-// === Resize waveform on window resize ===
+// CSS updates the panels directly; painted canvases need a redraw.
+new MutationObserver(() => {
+  drawEnergyChart();
+  if ($('share-preview').classList.contains('active')) renderShareCard();
+}).observe(document.documentElement, { attributeFilter: ['data-theme'] });
 
 let resizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => {
-    if (historyData?.energyCurve) renderEnergyChart(historyData.energyCurve);
-  }, 200);
+  resizeTimer = setTimeout(drawEnergyChart, 200);
 });

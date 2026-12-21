@@ -5,8 +5,12 @@ export function esc(str) {
   return String(str == null ? '' : str).replace(ESCAPE_RE, c => ESCAPE_MAP[c]);
 }
 
+export function safeUrl(url) {
+  return /^https:\/\//i.test(url || '') ? url : '';
+}
+
 export function safeImg(url) {
-  return /^https:\/\//i.test(url || '') ? esc(url) : '';
+  return esc(safeUrl(url));
 }
 
 export function fmt(ms) {

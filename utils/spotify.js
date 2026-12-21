@@ -16,6 +16,12 @@ const SCOPES = [
 const TOKEN_ENDPOINT = 'https://accounts.spotify.com/api/token';
 const AUTH_ENDPOINT = 'https://accounts.spotify.com/authorize';
 const API_BASE = 'https://api.spotify.com/v1';
+const AUTH_STORAGE_KEYS = [
+  'access_token', 'refresh_token', 'expires_at',
+  'pkce_verifier', 'pkce_state',
+  'shardtune_web_token', 'shardtune_web_token_ts',
+  'spotifyCooldowns', 'displayName'
+];
 
 function generateRandom(length) {
   const array = new Uint8Array(length);
@@ -77,38 +83,75 @@ export async function authenticate() {
 
   const authUrl = `${AUTH_ENDPOINT}?${params}`;
 
-  return new Promise((resolve, reject) => {
-    chrome.tabs.create({ url: authUrl }, tab => {
-      const tabId = tab.id;
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let tabId = null;
+      let timeoutId = null;
+
+      function cleanup() {
+        clearTimeout(timeoutId);
+        chrome.webNavigation.onBeforeNavigate.removeListener(onBeforeNavigate);
+        chrome.tabs.onRemoved.removeListener(onRemoved);
+      }
+
+      function fail(error) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      }
+
+      function succeed(value) {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      }
 
       function onBeforeNavigate(details) {
-        if (details.tabId !== tabId || details.frameId !== 0) return;
+        if (tabId == null || details.tabId !== tabId || details.frameId !== 0) return;
         // Exact origin + path match (query carries the code) — prefix matching
         // would also accept e.g. /spotify/callback.evil.
         let u, r;
         try { u = new URL(details.url); r = new URL(redirectUrl); } catch { return; }
         if (u.origin !== r.origin || u.pathname !== r.pathname) return;
 
-        chrome.webNavigation.onBeforeNavigate.removeListener(onBeforeNavigate);
-        chrome.tabs.onRemoved.removeListener(onRemoved);
+        cleanup();
         chrome.tabs.remove(tabId).catch(() => {});
 
         handleRedirect(details.url, state, codeVerifier, clientId, redirectUrl)
-          .then(resolve)
-          .catch(reject);
+          .then(succeed, fail);
       }
 
       function onRemoved(removedTabId) {
         if (removedTabId !== tabId) return;
-        chrome.webNavigation.onBeforeNavigate.removeListener(onBeforeNavigate);
-        chrome.tabs.onRemoved.removeListener(onRemoved);
-        reject(new Error('Auth cancelled — tab was closed'));
+        fail(new Error('Auth cancelled — tab was closed'));
       }
 
-      chrome.webNavigation.onBeforeNavigate.addListener(onBeforeNavigate);
-      chrome.tabs.onRemoved.addListener(onRemoved);
+      chrome.tabs.create({ url: authUrl }, tab => {
+        if (settled) {
+          if (tab?.id != null) chrome.tabs.remove(tab.id).catch(() => {});
+          return;
+        }
+        if (chrome.runtime.lastError || tab?.id == null) {
+          fail(new Error(chrome.runtime.lastError?.message || 'Could not open Spotify authorization'));
+          return;
+        }
+        tabId = tab.id;
+        chrome.webNavigation.onBeforeNavigate.addListener(onBeforeNavigate);
+        chrome.tabs.onRemoved.addListener(onRemoved);
+        timeoutId = setTimeout(() => {
+          cleanup();
+          if (tabId != null) chrome.tabs.remove(tabId).catch(() => {});
+          fail(new Error('Spotify authorization timed out'));
+        }, 10 * 60 * 1000);
+      });
     });
-  });
+  } catch (error) {
+    await storage.remove(['pkce_verifier', 'pkce_state']);
+    throw error;
+  }
 }
 
 async function handleRedirect(responseUrl, expectedState, codeVerifier, clientId, redirectUrl) {
@@ -123,6 +166,9 @@ async function handleRedirect(responseUrl, expectedState, codeVerifier, clientId
 
   if (returnedState !== expectedState) {
     throw new Error('State mismatch');
+  }
+  if (!code) {
+    throw new Error('Missing authorization code');
   }
 
   const tokenResponse = await fetch(TOKEN_ENDPOINT, {
@@ -152,40 +198,110 @@ async function handleRedirect(responseUrl, expectedState, codeVerifier, clientId
 }
 
 async function saveTokens(tokens) {
-  await storage.set('access_token', tokens.access_token);
-  await storage.set('refresh_token', tokens.refresh_token);
-  await storage.set('expires_at', Date.now() + tokens.expires_in * 1000);
+  await storage.setAll({
+    access_token: tokens.access_token,
+    refresh_token: tokens.refresh_token,
+    expires_at: Date.now() + tokens.expires_in * 1000
+  });
+}
+
+class SpotifyError extends Error {
+  constructor(message, { status, code, retryAt } = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.retryAt = retryAt;
+  }
+}
+
+const COOLDOWNS_KEY = 'spotifyCooldowns';
+let cooldowns;
+let loadingCooldowns;
+
+function limitError({ until, quota }) {
+  const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+  const wait = seconds >= 60 ? `${Math.ceil(seconds / 60)} min` : `${seconds} s`;
+  const message = quota ? 'Spotify quota exceeded.' : 'Spotify rate limit reached.';
+  return new SpotifyError(`${message} Try again in ${wait}.`, {
+    status: 429,
+    code: quota ? 'QUOTA_EXCEEDED' : 'RATE_LIMITED',
+    retryAt: until
+  });
+}
+
+async function checkCooldown(key, sharedKey) {
+  const limits = cooldowns ?? await (loadingCooldowns ??= storage.get(COOLDOWNS_KEY).then(value => (cooldowns = value || {})));
+  const route = limits[key];
+  const shared = limits[sharedKey];
+  const limit = (shared?.until ?? 0) > (route?.until ?? 0) ? shared : route;
+  if (limit?.until > Date.now()) throw limitError(limit);
+}
+
+async function recordCooldown(response, key, quota) {
+  const header = response.headers.get('Retry-After');
+  const seconds = header?.trim() ? Number(header) : NaN;
+  const wait = Number.isSafeInteger(seconds) && seconds >= 0 ? seconds : quota ? 60 : 5;
+  const now = Date.now();
+  const until = Math.max(now + wait * 1000, cooldowns[key]?.until ?? 0);
+  for (const [expiredKey, limit] of Object.entries(cooldowns)) {
+    if (limit.until <= now) delete cooldowns[expiredKey];
+  }
+  const limit = { until, quota };
+  cooldowns[key] = limit;
+  // The service worker can be evicted before the Retry-After window expires.
+  await storage.set(COOLDOWNS_KEY, cooldowns);
+  return limitError(limit);
 }
 
 let refreshPromise = null;
 
-export async function refreshAccessToken() {
+async function refreshAccessToken() {
   if (refreshPromise) return refreshPromise;
   refreshPromise = doRefresh();
   try { return await refreshPromise; }
   finally { refreshPromise = null; }
 }
 
+function reauthorize() {
+  return new SpotifyError('Spotify authorization expired or was revoked. Connect Spotify again.', {
+    status: 401, code: 'AUTH_REQUIRED'
+  });
+}
+
 async function doRefresh() {
   const clientId = await getClientId();
   const refreshToken = await storage.get('refresh_token');
-  if (!refreshToken) throw new Error('No refresh token');
+  if (!refreshToken) throw reauthorize();
 
-  const response = await fetch(TOKEN_ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: clientId,
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken
-    })
-  });
+  await checkCooldown('token');
+  let response;
+  try {
+    response = await fetch(TOKEN_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: clientId,
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken
+      })
+    });
+  } catch {
+    throw new SpotifyError('Could not reach Spotify to refresh the connection. Try again shortly.');
+  }
 
   if (!response.ok) {
-    await storage.remove('access_token');
-    await storage.remove('refresh_token');
-    await storage.remove('expires_at');
-    throw new Error('Refresh failed');
+    const body = await response.json().catch(() => null);
+    if (body?.error === 'invalid_grant') {
+      await logout();
+      throw reauthorize();
+    }
+    if (body?.error === 'invalid_client') {
+      throw new SpotifyError('Spotify rejected this Client ID. Check the app in your Spotify Developer Dashboard.', {
+        status: response.status, code: 'INVALID_CLIENT'
+      });
+    }
+    if (response.status === 429) throw await recordCooldown(response, 'token', false);
+    throw new SpotifyError('Spotify could not refresh the connection. Try again shortly.', { status: response.status });
   }
 
   const tokens = await response.json();
@@ -196,42 +312,30 @@ async function doRefresh() {
   return tokens.access_token;
 }
 
-export async function getValidToken() {
-  const { expires_at: expiresAt, access_token: accessToken } = await storage.getAll(['expires_at', 'access_token']);
-
-  if (!accessToken) return null;
-
-  if (Date.now() > (expiresAt || 0) - 60000) {
-    try {
-      return await refreshAccessToken();
-    } catch {
-      return null;
-    }
+async function getValidToken() {
+  const { expires_at: expiresAt, access_token: accessToken, refresh_token: refreshToken } = await storage.getAll(['expires_at', 'access_token', 'refresh_token']);
+  if (!accessToken && !refreshToken) {
+    throw new SpotifyError('Connect Spotify to continue.', { code: 'AUTH_REQUIRED' });
   }
-
-  return accessToken;
+  return !accessToken || Date.now() > (expiresAt || 0) - 60000
+    ? refreshAccessToken()
+    : accessToken;
 }
 
 export async function logout() {
-  await storage.remove('access_token');
-  await storage.remove('refresh_token');
-  await storage.remove('expires_at');
+  cooldowns = undefined;
+  loadingCooldowns = undefined;
+  await storage.remove(AUTH_STORAGE_KEYS);
 }
 
-let globalRateLimitedUntil = 0;
-
 async function apiFetch(endpoint, options = {}) {
-  // Block all requests if rate limited
-  if (Date.now() < globalRateLimitedUntil) {
-    const err = new Error('Rate limited');
-    err.retryAfterMs = globalRateLimitedUntil - Date.now();
-    throw err;
-  }
+  // Bucket membership is not published. A quota error blocks the affected
+  // operation across item IDs and pages, without disabling unrelated features.
+  const path = endpoint.split('?', 1)[0].replace(/^\/playlists\/[^/]+\/items$/, '/playlists/{id}/items');
+  const key = `${options.method ?? 'GET'} ${path}`;
+  await checkCooldown(key, 'api');
 
-  const token = await getValidToken();
-  if (!token) throw new Error('Not authenticated');
-
-  let response = await fetch(`${API_BASE}${endpoint}`, {
+  const request = token => fetch(`${API_BASE}${endpoint}`, {
     ...options,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -239,59 +343,33 @@ async function apiFetch(endpoint, options = {}) {
     }
   });
 
+  const token = await getValidToken();
+  let response = await request(token);
+
   if (response.status === 401) {
-    // A 401 means the token is bad. Try one refresh; if that throws (revoked
-    // grant) or the retry is still 401, surface it as an auth failure so the
-    // poll loop re-prompts, rather than a generic "API error".
-    let newToken;
-    try {
-      newToken = await refreshAccessToken();
-    } catch {
-      throw new Error('Not authenticated');
+    // Another request may already have renewed the rejected token.
+    const currentToken = await storage.get('access_token');
+    if (!currentToken) throw reauthorize();
+    const newToken = currentToken === token ? await refreshAccessToken() : currentToken;
+    response = await request(newToken);
+    if (response.status === 401) {
+      if (await storage.get('access_token') === newToken) await logout();
+      throw reauthorize();
     }
-    response = await fetch(`${API_BASE}${endpoint}`, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${newToken}`,
-        ...options.headers
-      }
-    });
-    if (response.status === 401) throw new Error('Not authenticated');
   }
 
-  if (response.status === 429) {
-    const ra = parseInt(response.headers.get('Retry-After') || '5', 10);
-    const retryAfterMs = (Number.isNaN(ra) ? 5 : ra) * 1000;
-    console.warn('[ShardTune API] Rate limited! Retry-After:', ra, 'seconds');
-    globalRateLimitedUntil = Date.now() + retryAfterMs;
-    const err = new Error('Rate limited');
-    err.retryAfterMs = retryAfterMs;
-    throw err;
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    if (response.status === 429) {
+      const quota = body?.error?.reason === 'QUOTA_EXCEEDED';
+      throw await recordCooldown(response, quota ? key : 'api', quota);
+    }
+    const detail = body?.error?.message;
+    throw new SpotifyError(`Spotify API error: ${response.status}${detail ? ` — ${detail}` : ''}`, { status: response.status });
   }
 
-  if (!response.ok && response.status !== 204) {
-    // Surface Spotify's documented error body ({ error: { status, message } })
-    // so callers can give the user a meaningful reason, not just a code.
-    let detail = '';
-    try {
-      const body = await response.json();
-      console.error('[ShardTune API] Error body:', body);
-      if (body?.error?.message) detail = ` — ${body.error.message}`;
-    } catch {}
-    throw new Error(`API error: ${response.status}${detail}`);
-  }
-
-  if (response.status === 204) return null;
-  const text = await response.text();
-  try { return JSON.parse(text); } catch { return null; }
-}
-
-export function isRateLimited() {
-  return Date.now() < globalRateLimitedUntil;
-}
-
-export function getRateLimitRemaining() {
-  return Math.max(0, globalRateLimitedUntil - Date.now());
+  // Several write endpoints return an empty 200 or 204.
+  return response.json().catch(() => null);
 }
 
 export function getPlayerState() {
@@ -307,7 +385,7 @@ export function getQueue() {
 }
 
 export function play(deviceId, uris, contextUri, offset) {
-  const params = deviceId ? `?device_id=${deviceId}` : '';
+  const params = deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : '';
   let body;
   if (contextUri) {
     body = { context_uri: contextUri };
@@ -391,21 +469,21 @@ export async function removeTrack(id) {
   return apiFetch(`/me/library?uris=${uris}`, { method: 'DELETE' });
 }
 
-export async function getTrack(id) {
-  return apiFetch(`/tracks/${id}`);
+const TRACK_BATCH_LIMIT = 100;
+
+function getTrackBatch(ids) {
+  return apiFetch(`/tracks?ids=${encodeURIComponent(ids.join(','))}`);
 }
 
-// The batch GET /tracks endpoint was removed for new apps (Spotify Web API
-// changelog, Feb 2026); only GET /tracks/{id} survives. Fan out over single
-// fetches but keep the original { tracks: [...] } shape so callers (vibe-sync)
-// are unchanged. Failed/missing ids resolve to null, mirroring the old batch
-// response where not-found ids came back as null entries.
 export async function getTracks(ids) {
-  const unique = [...new Set(ids)].filter(Boolean).slice(0, 50);
-  if (!unique.length) return { tracks: [] };
-  const tracks = await Promise.all(
-    unique.map(id => getTrack(id).catch(() => null))
-  );
+  if (!ids.length) return { tracks: [] };
+  if (ids.length <= TRACK_BATCH_LIMIT) return getTrackBatch(ids);
+
+  const tracks = [];
+  for (let offset = 0; offset < ids.length; offset += TRACK_BATCH_LIMIT) {
+    const page = await getTrackBatch(ids.slice(offset, offset + TRACK_BATCH_LIMIT));
+    tracks.push(...page.tracks);
+  }
   return { tracks };
 }
 
@@ -413,11 +491,8 @@ export async function getUserPlaylists(limit = 50) {
   return apiFetch(`/me/playlists?limit=${limit}`);
 }
 
-// GET /playlists/{id}/tracks was removed for new apps (Spotify Web API
-// changelog, Feb 2026); use /playlists/{id}/items. The item nesting was renamed
-// track -> item, so the caller reads items[].item ?? items[].track defensively.
 export async function getPlaylistItems(playlistId, limit = 100) {
-  return apiFetch(`/playlists/${playlistId}/items?limit=${limit}`);
+  return apiFetch(`/playlists/${encodeURIComponent(playlistId)}/items?limit=${encodeURIComponent(limit)}`);
 }
 
 // Queue
@@ -434,7 +509,8 @@ export async function search(query, types = ['track', 'artist'], limit = 10) {
   const params = new URLSearchParams({
     q: query,
     type: types.join(','),
-    limit: String(limit)
+    limit: String(limit),
+    best_match: 'true'
   });
   return apiFetch(`/search?${params}`);
 }

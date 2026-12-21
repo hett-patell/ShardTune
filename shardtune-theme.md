@@ -1,4 +1,6 @@
-# ShardTune Design Theme
+# Original ShardTune Design Brief
+
+The current extension uses a 500px popup and seven shared color themes. The notes below describe the original CRT design, not the current interface.
 
 > Derived from **ShardPass** (Swiss Vermillion shell) × **ShardPet** (Pixel Arcade overlay).  
 > Accent swapped from vermillion → Spotify Green. Built for a Brave/Chrome MV3 extension popup.

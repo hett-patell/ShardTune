@@ -1,66 +1,55 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="default">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ShardTune Dashboard</title>
-  <!-- Apply saved theme before first paint to avoid a flash of the default look -->
-  <script>
-    try {
-      chrome.storage.local.get('theme', r => {
-        document.documentElement.dataset.theme = r.theme || 'default';
-      });
-    } catch (e) { document.documentElement.dataset.theme = 'default'; }
-  </script>
+  <title>Dashboard · ShardTune</title>
+  <link rel="icon" href="../icons/icon-48.png">
+  <link rel="stylesheet" href="../popup/themes/palette.css">
   <link rel="stylesheet" href="dashboard.css">
 </head>
 <body>
 
-  <div id="dash-auth" class="dash-auth hidden">
-    <div class="brand-large">SHARDTUNE</div>
-    <p style="color:var(--fg-faint)">Open the extension popup to connect Spotify first.</p>
-  </div>
-
-  <div id="dash-main" class="dash-wrap">
-
-    <!-- Header -->
+  <main class="dash-wrap">
     <header class="dash-header">
-      <div class="dash-brand-group">
-        <svg viewBox="0 0 24 24" fill="none" class="dash-logo">
-          <rect x="2" y="6" width="4" height="12" fill="#1db954"/>
-          <rect x="8" y="3" width="4" height="18" fill="#1db954"/>
-          <rect x="14" y="8" width="4" height="8" fill="#1db954"/>
-          <rect x="20" y="10" width="3" height="4" fill="#1db954" opacity="0.4"/>
-        </svg>
-        <span class="dash-brand">SHARDTUNE</span>
-        <span class="dash-sep"></span>
-        <span class="dash-page">Dashboard</span>
+      <div class="masthead">
+        <span class="mast-brand"><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#brand"></use></svg> ShardTune</span>
+        <h1>Dashboard</h1>
       </div>
-      <div class="dash-actions">
+      <a class="spotify-credit" href="https://open.spotify.com/" target="_blank" rel="noopener noreferrer" aria-label="Open Spotify">
+        <img class="spotify-white" src="../icons/spotify-logo-white.svg" alt="Spotify">
+        <img class="spotify-black" src="../icons/spotify-logo-black.svg" alt="Spotify">
+        <svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#arrow"></use></svg>
+      </a>
+    </header>
+
+    <p id="dash-connecting" class="panel panel-note" role="status">Checking your Spotify connection…</p>
+    <p id="connection-warning" class="api-warning hidden" role="status"></p>
+
+    <section id="dash-auth" class="panel dash-auth hidden" aria-labelledby="setup-title">
+      <p class="hero-label">Spotify connection</p>
+      <h2 id="setup-title" class="panel-title">Connect Spotify</h2>
+      <p id="dash-auth-note" class="panel-note">Connect your Spotify account to see playback and listening insights.</p>
+      <a class="inline-link" href="../popup/popup.html">Open ShardTune setup <svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#arrow"></use></svg></a>
+    </section>
+
+    <div id="dash-main" class="hidden">
+      <div class="dash-actions" role="group" aria-label="Dashboard actions">
         <button id="refresh-all" class="dash-btn" title="Refresh all data">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-            <path d="M2 8a6 6 0 0111-3M14 8a6 6 0 01-11 3"/>
-            <path d="M13 2v3h-3M3 14v-3h3"/>
-          </svg>
+          <svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#refresh"></use></svg>
           Refresh
         </button>
         <button id="share-btn" class="dash-btn">Share Card</button>
         <button id="export-json-btn" class="dash-btn">Export JSON</button>
       </div>
-    </header>
+      <p id="api-warning" class="api-warning hidden" role="status"></p>
 
     <!-- Hero -->
     <div class="hero">
       <div class="hero-art">
-        <img id="hero-art-img" src="" alt="" style="display:none">
+        <img id="hero-art-img" alt="" style="display:none">
         <div id="hero-art-placeholder" class="hero-art-placeholder">
-          <svg viewBox="0 0 48 48" fill="#1db954">
-            <rect x="16" y="4" width="4" height="28"/>
-            <rect x="32" y="8" width="4" height="24"/>
-            <rect x="20" y="4" width="16" height="4"/>
-            <rect x="8" y="28" width="12" height="8"/>
-            <rect x="24" y="24" width="12" height="8"/>
-          </svg>
+          <svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#note"></use></svg>
         </div>
       </div>
       <div class="hero-content">
@@ -99,7 +88,7 @@
       <!-- Waveform -->
       <div class="panel span-full">
         <div class="panel-head">
-          <span class="panel-title">Session Waveform</span>
+          <h2 class="panel-title">Session Waveform</h2>
           <span id="waveform-count" class="panel-badge"></span>
         </div>
         <div class="chart-wrap">
@@ -111,16 +100,16 @@
       <!-- Peak Hours -->
       <div class="panel span-2 tall">
         <div class="panel-head">
-          <span class="panel-title">Peak Hours</span>
+          <h2 class="panel-title">Peak Hours</h2>
           <span class="panel-sub">by hour</span>
         </div>
         <div id="heatmap" class="peak-hours"></div>
       </div>
 
       <!-- Session Vibe -->
-      <div class="panel tall">
+      <div class="panel span-2 tall">
         <div class="panel-head">
-          <span class="panel-title">Session Vibe</span>
+          <h2 class="panel-title">Session Vibe</h2>
         </div>
         <div id="session-vibe" class="vibe-wrap">
           <div class="empty-panel">Loading...</div>
@@ -128,9 +117,9 @@
       </div>
 
       <!-- Album Mosaic -->
-      <div class="panel">
+      <div class="panel span-full">
         <div class="panel-head">
-          <span class="panel-title">Recent Albums</span>
+          <h2 class="panel-title">Recent Albums</h2>
         </div>
         <div id="album-mosaic" class="mosaic">
           <div class="empty-panel">Loading...</div>
@@ -140,11 +129,11 @@
       <!-- Top Artists -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Top Artists</span>
-          <div class="range-toggle" data-range-toggle>
-            <button class="range-btn active" data-range="short_term">4W</button>
-            <button class="range-btn" data-range="medium_term">6M</button>
-            <button class="range-btn" data-range="long_term">All</button>
+          <h2 class="panel-title">Top Artists</h2>
+          <div class="range-toggle" data-range-toggle role="group" aria-label="Top artists time range">
+            <button class="range-btn active" data-range="short_term" aria-pressed="true">4W</button>
+            <button class="range-btn" data-range="medium_term" aria-pressed="false">6M</button>
+            <button class="range-btn" data-range="long_term" aria-pressed="false">All</button>
           </div>
         </div>
         <div id="top-artists" class="rank-list list-scroll"></div>
@@ -153,11 +142,11 @@
       <!-- Top Tracks -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Top Tracks</span>
-          <div class="range-toggle" data-range-toggle>
-            <button class="range-btn active" data-range="short_term">4W</button>
-            <button class="range-btn" data-range="medium_term">6M</button>
-            <button class="range-btn" data-range="long_term">All</button>
+          <h2 class="panel-title">Top Tracks</h2>
+          <div class="range-toggle" data-range-toggle role="group" aria-label="Top tracks time range">
+            <button class="range-btn active" data-range="short_term" aria-pressed="true">4W</button>
+            <button class="range-btn" data-range="medium_term" aria-pressed="false">6M</button>
+            <button class="range-btn" data-range="long_term" aria-pressed="false">All</button>
           </div>
         </div>
         <div id="top-tracks" class="rank-list list-scroll"></div>
@@ -166,7 +155,7 @@
       <!-- Listening Log -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Listening Log</span>
+          <h2 class="panel-title">Listening Log</h2>
           <span id="log-count" class="panel-badge"></span>
         </div>
         <div id="listen-log" class="log-list list-scroll"></div>
@@ -175,8 +164,8 @@
       <!-- Friends -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Friend Activity</span>
-          <button id="friends-refresh" class="panel-action">&#x21bb;</button>
+          <h2 class="panel-title">Friend Activity</h2>
+          <button id="friends-refresh" class="panel-action dash-btn" aria-label="Refresh friend activity"><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#refresh"></use></svg></button>
         </div>
         <div id="friends-list" class="list-scroll">
           <div class="empty-panel">Loading...</div>
@@ -186,8 +175,8 @@
       <!-- Vibe Sync -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Vibe Sync</span>
-          <button id="vibe-refresh" class="panel-action">&#x21bb;</button>
+          <h2 class="panel-title">Vibe Sync</h2>
+          <button id="vibe-refresh" class="panel-action dash-btn" aria-label="Refresh Vibe Sync"><svg aria-hidden="true" class="glyph"><use href="../popup/ui.svg#refresh"></use></svg></button>
         </div>
         <div id="vibe-sync">
           <div class="empty-panel">Loading...</div>
@@ -197,7 +186,7 @@
       <!-- Music Memory -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Music Memory</span>
+          <h2 class="panel-title">Music Memory</h2>
         </div>
         <div id="music-memory">
           <div class="empty-panel">Loading...</div>
@@ -207,8 +196,8 @@
       <!-- Taste Profile -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Taste Profile</span>
-          <span class="panel-sub">Based on top tracks</span>
+          <h2 class="panel-title">Taste Profile</h2>
+          <span class="panel-sub">Energy estimate from track length and explicit tags</span>
         </div>
         <div id="taste-profile" class="taste-profile">
           <div class="empty-panel">Loading...</div>
@@ -218,7 +207,7 @@
       <!-- Library Stats -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Library Stats</span>
+          <h2 class="panel-title">Library Stats</h2>
           <span id="library-count" class="panel-badge"></span>
         </div>
         <div id="library-stats" class="library-stats">
@@ -229,7 +218,7 @@
       <!-- Devices -->
       <div class="panel span-2">
         <div class="panel-head">
-          <span class="panel-title">Devices</span>
+          <h2 class="panel-title">Devices</h2>
         </div>
         <div id="device-list" class="device-list"></div>
       </div>
@@ -246,7 +235,8 @@
       </div>
     </div>
 
-  </div>
+    </div>
+  </main>
 
   <script type="module" src="dashboard.js"></script>
 </body>

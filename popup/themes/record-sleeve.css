@@ -1,0 +1,141 @@
+/* Record Sleeve • paper stock, two inks, a printed jacket and exposed vinyl. */
+:root[data-theme="record-sleeve"] #player-screen {container:sleeve-popup / inline-size;width:100%;min-width:0}
+:root[data-theme="record-sleeve"] #sheet::backdrop {background:#392a1e65}
+:root[data-theme="record-sleeve"] .app-bar,
+:root[data-theme="record-sleeve"] .sheet-bar {
+  background:var(--accent); color:var(--on-accent);
+  border-bottom:2px solid var(--ink); padding:8px 16px;
+}
+:root[data-theme="record-sleeve"] .app-bar {min-height:52px}
+:root[data-theme="record-sleeve"] .brand {
+  gap:7px; font:italic 700 25px/1 var(--display);
+  letter-spacing:-.065em;
+}
+:root[data-theme="record-sleeve"] .brand .icon {width:22px;height:22px}
+:root[data-theme="record-sleeve"] .app-bar .bar-tools {gap:6px}
+:root[data-theme="record-sleeve"] .app-bar #search-btn {
+  min-height:30px; padding:4px 8px; background:transparent;
+  color:var(--on-accent); border:1px solid #f9e8cb8f; border-radius:1px;
+  font:700 10px/1.1 var(--mono); letter-spacing:.035em;
+}
+:root[data-theme="record-sleeve"] .app-bar #search-btn .icon {width:13px;height:13px}
+:root[data-theme="record-sleeve"] .app-bar :is(#search-btn,#settings-btn):not(:disabled):hover,
+:root[data-theme="record-sleeve"] .sheet-bar .icon-btn:not(:disabled):hover {background:#fff2d81e}
+:root[data-theme="record-sleeve"] :is(.app-bar,.sheet-bar,.footer) :is(button,a):focus-visible {
+  outline:2px solid #fff0c8; outline-offset:1px;
+}
+
+:root[data-theme="record-sleeve"] .player {padding:17px 18px 9px}
+:root[data-theme="record-sleeve"] .hero {
+  grid-template-columns:minmax(0,1fr) minmax(94px,34%);
+  grid-template-areas:"copy cover"; column-gap:13px; align-items:center;
+}
+:root[data-theme="record-sleeve"] .hero .meta {grid-area:copy}
+:root[data-theme="record-sleeve"] .eyebrow {
+  font:700 10px/1.25 var(--mono); letter-spacing:.105em; color:var(--muted);
+}
+:root[data-theme="record-sleeve"] #playback-status,
+:root[data-theme="record-sleeve"] .section-head .eyebrow {display:flex;align-items:center;gap:6px}
+:root[data-theme="record-sleeve"] #playback-status::before,
+:root[data-theme="record-sleeve"] .section-head .eyebrow::before {
+  content:"A" / ""; display:inline-grid; place-items:center; flex:none;
+  width:16px; height:14px; border-radius:0; background:var(--ink); color:var(--bg);
+  font:700 10px/1 var(--mono); letter-spacing:0;
+}
+:root[data-theme="record-sleeve"] #playback-status[data-playing="true"]::before {background:var(--accent)}
+:root[data-theme="record-sleeve"] .section-head .eyebrow::before {content:"B" / ""}
+:root[data-theme="record-sleeve"] #track-name {
+  margin:5px 0 4px; font:700 36px/.97 var(--display); letter-spacing:-.055em;
+  overflow-wrap:anywhere; text-wrap:balance;
+}
+:root[data-theme="record-sleeve"] #track-sub {font:650 12px/1.35 var(--font);color:var(--ink)}
+:root[data-theme="record-sleeve"] #album-name {font:italic 13px/1.28 var(--display);color:var(--muted)}
+:root[data-theme="record-sleeve"] #art-frame {
+  grid-area:cover; position:relative; isolation:isolate; justify-self:end;
+  width:100%; height:auto; aspect-ratio:1.22; display:grid; align-items:center;
+  justify-items:start; border-radius:0; background:transparent;
+}
+:root[data-theme="record-sleeve"] #art-frame::before {
+  content:""; position:absolute; right:0; top:50%; transform:translateY(-50%);
+  width:81%; aspect-ratio:1; border-radius:50%; border:1px solid #211914;
+  background:
+    radial-gradient(circle,#f3e7c9 0 2%,#b35337 2.5% 16.5%,#e2c6a2 17% 17.7%,transparent 18.2%),
+    repeating-radial-gradient(circle,transparent 0 1.45px,#eddec630 1.6px 2px,transparent 2.15px 3.4px),
+    conic-gradient(from 20deg,#211b18,#55483e 54deg,#1e1916 106deg,#3b302a 178deg,#1c1816 219deg,#4e4237 267deg,#211b18);
+  pointer-events:none;
+}
+:root[data-theme="record-sleeve"] #art-link,
+:root[data-theme="record-sleeve"] #art-placeholder {
+  position:relative; z-index:1; width:82%; height:auto; aspect-ratio:1;
+  border:1px solid #44382f; border-radius:0; background:var(--surface);
+  box-shadow:2px 2px 0 #24170d29;
+}
+:root[data-theme="record-sleeve"] #art-placeholder {display:grid;place-items:center}
+:root[data-theme="record-sleeve"] #album-art {border-radius:0;object-fit:contain}
+:root[data-theme="record-sleeve"] .timeline {margin-top:12px}
+:root[data-theme="record-sleeve"] .times,
+:root[data-theme="record-sleeve"] .row-time,
+:root[data-theme="record-sleeve"] .volume span {color:var(--muted);font-size:10px}
+:root[data-theme="record-sleeve"] input[type="range"] {--rail:#baa98c}
+:root[data-theme="record-sleeve"] input[type="range"]::-webkit-slider-runnable-track {height:3px;border-radius:0}
+:root[data-theme="record-sleeve"] input[type="range"]::-webkit-slider-thumb {
+  width:10px;height:10px;margin-top:-3.5px;background:var(--accent);
+  box-shadow:0 0 0 1px var(--bg);
+}
+:root[data-theme="record-sleeve"] .transport {gap:15px;margin:4px 0 7px}
+:root[data-theme="record-sleeve"] .transport .round-play {
+  width:44px;height:44px;border:1px solid var(--accent);background:var(--accent);color:var(--on-accent);
+}
+:root[data-theme="record-sleeve"] .transport .round-play:not(:disabled):hover {background:var(--ink);border-color:var(--ink);box-shadow:none}
+:root[data-theme="record-sleeve"] .transport .round-play .icon {width:23px;height:23px}
+:root[data-theme="record-sleeve"] .transport .secondary {color:var(--muted)}
+:root[data-theme="record-sleeve"] .transport button[aria-pressed="true"] {background:var(--wash);color:var(--accent)}
+:root[data-theme="record-sleeve"] .output-row {border-top:1px solid var(--line);padding-top:3px}
+:root[data-theme="record-sleeve"] .device {
+  padding:5px 2px; min-height:31px; border:0; background:transparent;
+  font:600 11px/1.25 var(--font);
+}
+:root[data-theme="record-sleeve"] .device .icon:last-child {margin-left:0}
+:root[data-theme="record-sleeve"] .device:not(:disabled):hover {background:var(--wash)}
+:root[data-theme="record-sleeve"] .volume {flex-basis:37%}
+
+:root[data-theme="record-sleeve"] .queue {
+  margin:0 18px; padding:9px 0 5px; border-top:3px double var(--ink);
+}
+:root[data-theme="record-sleeve"] .section-head {margin-bottom:2px}
+:root[data-theme="record-sleeve"] #queue-label {font:italic 700 27px/1.02 var(--display);letter-spacing:-.048em;margin-top:2px}
+:root[data-theme="record-sleeve"] .section-head .bar-tools {gap:2px}
+:root[data-theme="record-sleeve"] :is(.section-head,.panel-actions) .text-btn {color:var(--accent)}
+:root[data-theme="record-sleeve"] .row {border-bottom:1px dotted var(--line);gap:9px;min-height:38px;padding:3px 0}
+:root[data-theme="record-sleeve"] .row:last-child {border:0}
+:root[data-theme="record-sleeve"] .row-num {min-width:18px;font:700 10px/1.2 var(--mono);color:var(--accent)}
+:root[data-theme="record-sleeve"] .row-name {font:700 15px/1.13 var(--display);letter-spacing:-.015em;color:var(--ink)}
+:root[data-theme="record-sleeve"] .row-sub {font:400 10.75px/1.3 var(--font);color:var(--muted)}
+:root[data-theme="record-sleeve"] .row-time {letter-spacing:.015em}
+:root[data-theme="record-sleeve"] .footer {
+  min-height:44px; border-top:1px solid var(--ink); background:var(--ink); color:var(--bg);
+}
+:root[data-theme="record-sleeve"] .footer :is(.text-btn,.icon-btn) {color:#fff1d9}
+:root[data-theme="record-sleeve"] .footer :is(button,a):not(:disabled):hover {background:#473b31}
+:root[data-theme="record-sleeve"] .footer button[aria-pressed="true"] {color:#ffe7b9;background:#5a4431}
+:root[data-theme="record-sleeve"] .footer #sleep-countdown:not(:empty) {color:#ffd5a0}
+:root[data-theme="record-sleeve"] .sheet-bar h2 {font:italic 700 27px/1.05 var(--display);letter-spacing:-.045em}
+:root[data-theme="record-sleeve"] .sheet-body {padding:15px 18px 19px}
+:root[data-theme="record-sleeve"] .sheet-body .row {min-height:43px}
+:root[data-theme="record-sleeve"] .sheet-body h3 {font:700 21px/1.18 var(--display);letter-spacing:-.035em}
+:root[data-theme="record-sleeve"] .setting + .setting {margin-top:14px;padding-top:12px;border-top:1px solid #9c886c}
+:root[data-theme="record-sleeve"] .themes button,
+:root[data-theme="record-sleeve"] .presets .pill {background:transparent}
+:root[data-theme="record-sleeve"] .themes button[aria-pressed="true"] {background:var(--wash);box-shadow:inset 3px 0 var(--accent)}
+:root[data-theme="record-sleeve"] .themes button:hover,
+:root[data-theme="record-sleeve"] .presets .pill:hover {background:var(--wash)}
+:root[data-theme="record-sleeve"] #search-input {border:1px solid #8b745b;background:#fff7e7;min-height:39px}
+:root[data-theme="record-sleeve"] .feedback {color:var(--ink);border-color:var(--ink);background:#fff5df}
+:root[data-theme="record-sleeve"] .notice-line {background:#f0dec6}
+@container sleeve-popup (max-width:325px) {
+  :root[data-theme="record-sleeve"] .hero {grid-template-columns:minmax(0,1fr) 93px;column-gap:9px}
+  :root[data-theme="record-sleeve"] #track-name {font-size:29px}
+  :root[data-theme="record-sleeve"] .player {padding:14px 12px 8px}
+  :root[data-theme="record-sleeve"] .queue {margin-inline:12px}
+  :root[data-theme="record-sleeve"] .transport {gap:9px}
+}

@@ -11,11 +11,15 @@ async function getCachedToken() {
   return null;
 }
 
-async function getWebToken() {
+async function getWebToken({ allowMint = true } = {}) {
   const cached = await getCachedToken();
   if (cached) return cached;
+  if (!allowMint) {
+    throw new Error('Spotify web token is not cached');
+  }
 
   const tab = await chrome.tabs.create({ url: 'https://open.spotify.com', active: false });
+  const tabId = tab?.id;
 
   try {
     for (let i = 0; i < 30; i++) {
@@ -25,12 +29,12 @@ async function getWebToken() {
     }
     throw new Error('Could not get web token — make sure you are logged into open.spotify.com in this browser');
   } finally {
-    chrome.tabs.remove(tab.id).catch(() => {});
+    if (tabId != null) chrome.tabs.remove(tabId).catch(() => {});
   }
 }
 
-export async function getFriendActivity() {
-  const token = await getWebToken();
+export async function getFriendActivity(options = {}) {
+  const token = await getWebToken(options);
 
   const response = await fetch(BUDDYLIST_URL, {
     headers: { 'Authorization': `Bearer ${token}` }

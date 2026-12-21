@@ -1,5 +1,19 @@
 (function () {
-  var SPOTIFY_HOSTS = ['api.spotify.com', 'spclient.wg.spotify.com'];
+  const SPOTIFY_HOSTS = ['api.spotify.com', 'spclient.wg.spotify.com'];
+  const TOKEN_RE = /^[A-Za-z0-9._~+/=-]{20,4096}$/;
+  const root = document.documentElement;
+  let nonce = root?.getAttribute('data-shardtune-nonce') || '';
+  root?.removeAttribute('data-shardtune-nonce');
+  if (!nonce && root) {
+    const observer = new MutationObserver(() => {
+      const value = root.getAttribute('data-shardtune-nonce');
+      if (!value) return;
+      nonce = value;
+      root.removeAttribute('data-shardtune-nonce');
+      observer.disconnect();
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ['data-shardtune-nonce'] });
+  }
 
   function isSpotifyUrl(url) {
     try {
@@ -37,17 +51,19 @@
     return headers.authorization || headers.Authorization || null;
   }
 
+  function report(auth) {
+    if (!nonce || !auth || auth.indexOf('Bearer ') !== 0) return;
+    const token = auth.slice(7).trim();
+    if (!TOKEN_RE.test(token)) return;
+    window.postMessage({ type: '__SHARDTUNE_TOKEN__', token, nonce }, window.location.origin);
+  }
+
   var _fetch = window.fetch;
   window.fetch = new Proxy(_fetch, {
     apply: function (target, thisArg, args) {
       var result = target.apply(thisArg, args);
       try {
-        if (isSpotifyUrl(extractUrl(args))) {
-          var auth = extractAuth(args);
-          if (auth && auth.indexOf('Bearer ') === 0) {
-            window.postMessage({ type: '__SHARDTUNE_TOKEN__', token: auth.slice(7) }, window.location.origin);
-          }
-        }
+        if (isSpotifyUrl(extractUrl(args))) report(extractAuth(args));
       } catch (e) {}
       return result;
     }
@@ -62,11 +78,9 @@
   };
 
   XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
-    if (name && name.toLowerCase() === 'authorization' && value && value.indexOf('Bearer ') === 0) {
+    if (name && name.toLowerCase() === 'authorization') {
       try {
-        if (isSpotifyUrl(this.__shardtune_url || '')) {
-          window.postMessage({ type: '__SHARDTUNE_TOKEN__', token: value.slice(7) }, window.location.origin);
-        }
+        if (isSpotifyUrl(this.__shardtune_url || '')) report(value);
       } catch (e) {}
     }
     return _xhrSetHeader.apply(this, arguments);

@@ -1,8 +1,10 @@
 import * as spotify from './spotify.js';
 import * as buddylist from './buddylist.js';
+import { getSession as getStoredSession, setSession as setStoredSession, removeSession } from './session-storage.js';
 
 const FRIEND_POLL_MS = 180000;
 const FOCUS_REMIND_MS = 3600000;
+const RUNTIME_KEY = 'notificationSession';
 
 let lastTrackId = null;
 let lastFriendPoll = 0;
@@ -11,6 +13,43 @@ let lastFocusRemindAt = 0;
 let totalListenMs = 0;
 let enabled = { friends: true, liked: true, focus: true };
 let settingsPromise = null;
+let runtimeReady = null;
+const notificationTimers = new Map();
+
+function loadRuntime() {
+  if (!runtimeReady) {
+    runtimeReady = getStoredSession(RUNTIME_KEY)
+      .then(raw => {
+        if (raw && typeof raw === 'object') {
+          lastTrackId = typeof raw.lastTrackId === 'string' ? raw.lastTrackId : null;
+          lastFriendPoll = Number.isFinite(raw.lastFriendPoll) ? raw.lastFriendPoll : 0;
+          lastFocusRemindAt = Number.isFinite(raw.lastFocusRemindAt) ? raw.lastFocusRemindAt : 0;
+          totalListenMs = Number.isFinite(raw.totalListenMs) ? raw.totalListenMs : 0;
+          knownFriendTracks = new Map(
+            Array.isArray(raw.knownFriendTracks)
+              ? raw.knownFriendTracks.filter(entry =>
+                Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string')
+              : []
+          );
+        }
+        return raw;
+      })
+      .catch(() => null);
+  }
+  return runtimeReady;
+}
+
+async function persistRuntime() {
+  try {
+    await setStoredSession(RUNTIME_KEY, {
+      lastTrackId,
+      lastFriendPoll,
+      lastFocusRemindAt,
+      totalListenMs,
+      knownFriendTracks: [...knownFriendTracks.entries()]
+    });
+  } catch {}
+}
 
 export function loadSettings() {
   settingsPromise = (async () => {
@@ -44,16 +83,24 @@ export async function getSettingsAsync() {
   return { ...enabled };
 }
 
-export function resetSession() {
+export async function resetSession() {
+  await loadRuntime();
+  lastTrackId = null;
+  lastFriendPoll = 0;
+  knownFriendTracks = new Map();
   lastFocusRemindAt = 0;
   totalListenMs = 0;
+  for (const timer of notificationTimers.values()) clearTimeout(timer);
+  notificationTimers.clear();
+  await removeSession(RUNTIME_KEY);
 }
 
 export async function onTrackChange(track) {
+  await Promise.all([loadRuntime(), ensureSettings()]);
   if (!track?.id || track.id === lastTrackId) return;
   lastTrackId = track.id;
+  await persistRuntime();
 
-  await ensureSettings();
   if (!enabled.liked) return;
 
   try {
@@ -64,17 +111,18 @@ export async function onTrackChange(track) {
   } catch {}
 }
 
-export async function onPollTick(isPlaying, listenMs) {
+export async function onPollTick(isPlaying, listenMs, getFriendActivity = null) {
+  await Promise.all([loadRuntime(), ensureSettings()]);
   totalListenMs = listenMs;
-  await ensureSettings();
 
   if (isPlaying && enabled.focus) {
     checkFocusReminder();
   }
 
   if (enabled.friends) {
-    await checkFriendActivity();
+    await checkFriendActivity(getFriendActivity);
   }
+  await persistRuntime();
 }
 
 function checkFocusReminder() {
@@ -89,13 +137,14 @@ function checkFocusReminder() {
   }
 }
 
-async function checkFriendActivity() {
+async function checkFriendActivity(getFriendActivity) {
   const now = Date.now();
   if (now - lastFriendPoll < FRIEND_POLL_MS) return;
   lastFriendPoll = now;
 
   try {
-    const friends = await buddylist.getFriendActivity();
+    const fetchFriends = getFriendActivity || (() => buddylist.getFriendActivity({ allowMint: false }));
+    const friends = await fetchFriends();
 
     for (const f of friends) {
       const key = f.user.uri || f.user.name;
@@ -125,11 +174,19 @@ function notify(id, title, message, iconUrl) {
     silent: true
   };
 
+  clearTimeout(notificationTimers.get(id));
+
   chrome.notifications.create(id, options, () => {
-    setTimeout(() => chrome.notifications.clear(id), 8000);
+    if (chrome.runtime.lastError) return;
+    const timer = setTimeout(() => {
+      notificationTimers.delete(id);
+      chrome.notifications.clear(id);
+    }, 8000);
+    notificationTimers.set(id, timer);
   });
 }
 
-// Kick off a settings load as soon as the worker spawns, so toggles the user
-// turned off don't silently revert to defaults after an idle eviction.
+// Kick off settings/runtime loading as soon as the worker spawns, so toggles
+// the user turned off don't silently revert to defaults after idle eviction.
 loadSettings();
+loadRuntime();

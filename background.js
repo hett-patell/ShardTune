@@ -9,6 +9,7 @@ const POLL_FAST = 5000;
 const POLL_SLOW_MINUTES = 1;
 const ALARM_POLL = 'shardtune-poll';
 const ALARM_SLEEP = 'shardtune-sleep';
+const ALARM_API_RESUME = 'shardtune-rate-limit';
 
 let ports = new Set();
 let pollInterval = null;
@@ -22,8 +23,10 @@ let lastStreakCount = -1; // last known streak count
 let pausedTicks = 0;      // consecutive ticks with no playback
 let isAuthenticated = false;
 let polling = null;       // single-flight guard for poll()
+let pollRequested = false;
 let pollTimer = null;     // debounce timer for post-command refresh
 let rateLimitedUntil = 0; // timestamp until which we should skip polling
+let connectionError = null;
 
 // --- Port Management ---
 
@@ -53,6 +56,7 @@ chrome.runtime.onConnect.addListener(port => {
       port.postMessage({ type: 'history', data: lastHistory });
     }
   }
+  if (connectionError) port.postMessage({ type: 'connection-error', data: connectionError });
 
   port.onMessage.addListener(msg => handlePortMessage(msg, port));
 });
@@ -61,6 +65,42 @@ function broadcast(message) {
   for (const port of ports) {
     try { port.postMessage(message); } catch {}
   }
+}
+
+function clearWorkerCaches() {
+  lastState = null;
+  lastHistory = null;
+  lastHistoryTime = 0;
+  lastPlaylists = null;
+  friendsCache = null;
+  friendsCacheTime = 0;
+  connectionError = null;
+}
+
+async function requireAuth(error) {
+  isAuthenticated = false;
+  pollRequested = false;
+  rateLimitedUntil = 0;
+  pausedTicks = 0;
+  stopFastPolling();
+  clearWorkerCaches();
+  await Promise.all([
+    chrome.alarms.clear(ALARM_POLL),
+    chrome.alarms.clear(ALARM_SLEEP),
+    chrome.alarms.clear(ALARM_API_RESUME),
+    storage.remove('sleepTimer'),
+    analytics.resetSession(),
+    notifs.resetSession()
+  ]);
+  broadcast({ type: 'auth-required', data: error?.status ? error.message : undefined });
+}
+
+function collectApiError(errors, label) {
+  return error => {
+    if (error.code === 'AUTH_REQUIRED') throw error;
+    errors.push(`${label}: ${error.message}`);
+    return null;
+  };
 }
 
 // --- Polling ---
@@ -86,8 +126,17 @@ function startSlowPolling() {
 // refresh) share one in-flight poll instead of stacking concurrent requests
 // that double-count listen time and risk 429s.
 function poll() {
-  if (polling) return polling;
-  polling = doPoll().finally(() => { polling = null; });
+  if (polling) {
+    pollRequested = true;
+    return polling;
+  }
+  polling = doPoll().finally(() => {
+    polling = null;
+    if (pollRequested) {
+      pollRequested = false;
+      poll();
+    }
+  });
   return polling;
 }
 
@@ -98,69 +147,77 @@ function schedulePoll(delay = 400) {
   pollTimer = setTimeout(() => { pollTimer = null; poll(); }, delay);
 }
 
-chrome.alarms.onAlarm.addListener(alarm => {
+async function handleAlarm(alarm) {
   if (alarm.name === ALARM_POLL) {
     poll();
   }
   if (alarm.name === ALARM_SLEEP) {
-    spotify.pause().catch(() => {});
-    broadcast({ type: 'sleep-fired' });
-    storage.remove('sleepTimer');
+    const expiresAt = await storage.get('sleepTimer');
+    if (!expiresAt) return;
+    try {
+      await spotify.pause();
+      await storage.remove('sleepTimer');
+      broadcast({ type: 'sleep-fired' });
+    } catch (err) {
+      if (err.code === 'AUTH_REQUIRED') {
+        await requireAuth(err);
+        return;
+      }
+      broadcast({ type: 'error', data: { message: `Sleep timer couldn't pause playback: ${err.message}. Retrying in 1 minute.` } });
+      chrome.alarms.create(ALARM_SLEEP, { delayInMinutes: 1 });
+    }
   }
-  if (alarm.name === 'shardtune-rate-limit') {
+  if (alarm.name === ALARM_API_RESUME) {
     rateLimitedUntil = 0;
     if (ports.size > 0) startFastPolling();
     startSlowPolling();
   }
-});
+}
+
+chrome.alarms.onAlarm.addListener(alarm => { handleAlarm(alarm).catch(() => {}); });
 
 async function doPoll() {
   if (Date.now() < rateLimitedUntil) return;
   try {
-    const token = await spotify.getValidToken();
-    if (!token) {
-      isAuthenticated = false;
-      broadcast({ type: 'auth-required' });
-      return;
-    }
-
-    // Announce auth on the false→true transition. A cold service worker spawns
-    // with isAuthenticated=false, so onConnect can't tell the popup it's logged
-    // in — without this, the first popup after a browser start stays stuck on
-    // "Connect Spotify" until the next open.
-    const wasAuthenticated = isAuthenticated;
-    isAuthenticated = true;
-    if (!wasAuthenticated) broadcast({ type: 'auth-success' });
-
     const state = await spotify.getPlayerState();
     lastState = state;
+    connectionError = null;
+
+    if (!isAuthenticated) {
+      isAuthenticated = true;
+      startSlowPolling();
+      broadcast({ type: 'auth-success' });
+    }
+
+    const { trackChanged } = await analytics.processPlayerState(state);
 
     if (state) {
-      const { trackChanged } = analytics.processPlayerState(state);
-
       if (state.is_playing) {
         // Streak is idempotent per day — safe to call each tick while playing.
         await analytics.updateStreak();
         // Peak hours / music memory count "plays" — increment once per track,
         // not per poll tick, so they don't skew with poll frequency.
         if (trackChanged && state.item) {
-          analytics.updateTrackAnalytics(analytics.energyProxy(state.item)).catch(() => {});
+          await analytics.updateTrackAnalytics(analytics.energyProxy(state.item)).catch(() => {});
         }
-      }
-
-      if (trackChanged && state.item) {
-        notifs.onTrackChange(state.item).catch(() => {});
+        if (trackChanged && state.item) {
+          notifs.onTrackChange(state.item).catch(() => {});
+        }
       }
     }
 
     const session = analytics.getSession();
 
     if (state) {
-      notifs.onPollTick(state.is_playing, session.totalListenMs).catch(() => {});
+      notifs.onPollTick(
+        state.is_playing,
+        session.totalListenMs,
+        () => getFriendsCached({ allowMint: false })
+      ).catch(() => {});
     }
 
     if (!state || !state.item) {
-      const devData = await spotify.getDevices().catch(() => null);
+      const devData = await spotify.getDevices().catch(error => ({ error: error.message }));
       const devices = devData?.devices?.filter(d => !d.is_restricted) || [];
       broadcast({ type: 'devices', data: devData });
       broadcast({ type: 'state', data: state, devices });
@@ -189,22 +246,30 @@ async function doPoll() {
       if (ports.size > 0) startFastPolling();
     }
   } catch (err) {
-    if (err.message?.includes('Not authenticated')) {
-      console.warn('[ShardTune BG] Not authenticated');
-      isAuthenticated = false;
-      broadcast({ type: 'auth-required' });
-    } else if (err.retryAfterMs) {
-      // Rate limited — pause both fast and slow polling until the cooldown
-      // expires so we don't keep hammering a cooling-down endpoint.
-      console.warn('[ShardTune BG] Rate limited! Pausing for', err.retryAfterMs, 'ms');
-      broadcast({ type: 'error', data: `Rate limited. Retry after ${Math.round(err.retryAfterMs/1000)}s` });
+    if (err.code === 'AUTH_REQUIRED') {
+      await requireAuth(err);
+      return;
+    }
+
+    if (err.code === 'INVALID_CLIENT') {
+      connectionError = err.message;
+      broadcast({ type: 'connection-error', data: connectionError });
+      pollRequested = false;
       stopFastPolling();
       chrome.alarms.clear(ALARM_POLL);
-      rateLimitedUntil = Date.now() + err.retryAfterMs;
-      // Use alarm instead of setTimeout (setTimeout dies with SW eviction)
-      chrome.alarms.create('shardtune-rate-limit', { delayInMinutes: Math.max(err.retryAfterMs / 60000, 0.1) });
-    } else {
-      console.warn('[ShardTune BG] Poll error:', err.message);
+      return;
+    }
+
+    if (err.message !== connectionError) {
+      connectionError = err.message;
+      broadcast({ type: 'connection-error', data: connectionError });
+    }
+    if (err.retryAt > Date.now()) {
+      pollRequested = false;
+      stopFastPolling();
+      chrome.alarms.clear(ALARM_POLL);
+      rateLimitedUntil = err.retryAt;
+      chrome.alarms.create(ALARM_API_RESUME, { when: rateLimitedUntil });
     }
   }
 }
@@ -214,8 +279,8 @@ async function doPoll() {
 const FRIENDS_CACHE_TTL = 30000; // 30 seconds
 let friendsInFlight = null; // single-flight guard for getFriendActivity()
 
-async function getFriendsCached() {
-  if (friendsCache && Date.now() - friendsCacheTime < FRIENDS_CACHE_TTL) {
+async function getFriendsCached({ allowMint = true, force = false } = {}) {
+  if (!force && friendsCache && Date.now() - friendsCacheTime < FRIENDS_CACHE_TTL) {
     return friendsCache;
   }
   // Single-flight: the dashboard fires get-friends and get-vibe-sync ~50ms
@@ -223,7 +288,7 @@ async function getFriendsCached() {
   // fetch, each call to getFriendActivity() can spawn its own background
   // open.spotify.com tab to mint a web token — two tabs racing.
   if (friendsInFlight) return friendsInFlight;
-  friendsInFlight = buddylist.getFriendActivity()
+  friendsInFlight = buddylist.getFriendActivity({ allowMint })
     .then(data => {
       friendsCache = data;
       friendsCacheTime = Date.now();
@@ -236,13 +301,6 @@ async function getFriendsCached() {
 // --- Port Message Handling ---
 
 async function handlePortMessage(msg, port) {
-  // Skip all API requests if rate limited (except non-API actions)
-  if (spotify.isRateLimited() && !['check-client-id', 'set-client-id', 'get-analytics', 'get-notif-settings', 'set-notif-settings', 'clear-analytics', 'logout'].includes(msg.action)) {
-    const remaining = spotify.getRateLimitRemaining();
-    port.postMessage({ type: 'error', data: `Rate limited. Retry in ${Math.round(remaining / 60000)} minutes` });
-    return;
-  }
-
   try {
     switch (msg.action) {
       case 'check-client-id': {
@@ -252,6 +310,10 @@ async function handlePortMessage(msg, port) {
       }
       case 'set-client-id': {
         await spotify.setClientId(msg.clientId);
+        connectionError = null;
+        rateLimitedUntil = 0;
+        chrome.alarms.clear(ALARM_API_RESUME);
+        if (ports.size > 0) startFastPolling();
         port.postMessage({ type: 'client-id-saved' });
         break;
       }
@@ -259,7 +321,11 @@ async function handlePortMessage(msg, port) {
         try {
           await spotify.authenticate();
           isAuthenticated = true;
+          connectionError = null;
+          rateLimitedUntil = 0;
           broadcast({ type: 'auth-success' });
+          startSlowPolling();
+          if (ports.size > 0) startFastPolling();
           await poll();
         } catch (err) {
           const message = err.message || 'Authentication failed';
@@ -311,8 +377,9 @@ async function handlePortMessage(msg, port) {
         schedulePoll(500);
         break;
       case 'get-devices': {
-        const devices = await spotify.getDevices();
-        broadcast({ type: 'devices', data: devices });
+        const data = await spotify.getDevices();
+        const devices = (data?.devices || []).filter(d => !d.is_restricted);
+        broadcast({ type: 'devices', data: data ? { ...data, devices } : { devices: [] } });
         break;
       }
       case 'get-queue': {
@@ -326,6 +393,7 @@ async function handlePortMessage(msg, port) {
         break;
       }
       case 'get-analytics': {
+        await analytics.ensureReady();
         const session = analytics.getSession();
         const streak = await analytics.getStreak();
         const peakHours = await analytics.getPeakHours();
@@ -333,16 +401,16 @@ async function handlePortMessage(msg, port) {
         break;
       }
       case 'get-history': {
-        // Use cache if available and fresh (5 minutes)
-        if (lastHistory && Date.now() - lastHistoryTime < 300000) {
+        // Use cache if available and fresh (5 minutes), unless forced.
+        if (!msg.force && lastHistory && Date.now() - lastHistoryTime < 300000) {
           broadcast({ type: 'history', data: lastHistory });
           break;
         }
         const errors = [];
         const [recent, topArtists, topTracks] = await Promise.all([
-          spotify.getRecentlyPlayed(50).catch(e => { errors.push(`recently-played: ${e.message}`); return null; }),
-          spotify.getTopArtists('short_term', 20).catch(e => { errors.push(`top-artists: ${e.message}`); return null; }),
-          spotify.getTopTracks('short_term', 10).catch(e => { errors.push(`top-tracks: ${e.message}`); return null; })
+          spotify.getRecentlyPlayed(50).catch(collectApiError(errors, 'Listening Log')),
+          spotify.getTopArtists('short_term', 20).catch(collectApiError(errors, 'Top Artists')),
+          spotify.getTopTracks('short_term', 10).catch(collectApiError(errors, 'Top Tracks'))
         ]);
 
         let energyCurve = [];
@@ -370,7 +438,7 @@ async function handlePortMessage(msg, port) {
           };
         })?.reverse() || [];
 
-        lastHistory = {
+        const data = {
           energyCurve,
           peakHours: storedPeaks,
           history,
@@ -378,8 +446,11 @@ async function handlePortMessage(msg, port) {
           topTracks: topTracks?.items || [],
           errors
         };
-        lastHistoryTime = Date.now();
-        broadcast({ type: 'history', data: lastHistory });
+        if (!errors.length) {
+          lastHistory = data;
+          lastHistoryTime = Date.now();
+        }
+        broadcast({ type: 'history', data });
         break;
       }
       case 'set-sleep': {
@@ -402,7 +473,7 @@ async function handlePortMessage(msg, port) {
       }
       case 'get-friends': {
         try {
-          const friends = await getFriendsCached();
+          const friends = await getFriendsCached({ force: msg.force });
           broadcast({ type: 'friends', data: { friends } });
         } catch (e) {
           broadcast({ type: 'friends', data: { friends: [], error: e.message } });
@@ -411,29 +482,27 @@ async function handlePortMessage(msg, port) {
       }
       case 'get-vibe-sync': {
         try {
-          const friends = await getFriendsCached();
+          const friends = await getFriendsCached({ force: msg.force });
           const myTrack = lastState?.item;
           const myEnergy = myTrack ? analytics.energyProxy(myTrack) : null;
           const myArtist = myTrack?.artists?.[0]?.name?.toLowerCase() || '';
           const myHour = new Date().getHours();
 
-          const trackIds = friends
+          const trackIds = [...new Set(friends
             .map(f => f.track.uri?.split(':').pop())
-            .filter(Boolean);
+            .filter(Boolean))];
 
-          let trackMap = {};
+          const trackMap = new Map();
           if (trackIds.length) {
             const data = await spotify.getTracks(trackIds).catch(() => null);
-            if (data?.tracks) {
-              for (const t of data.tracks) {
-                if (t) trackMap[t.id] = t;
-              }
-            }
+            data?.tracks?.forEach((track, i) => {
+              if (track) trackMap.set(trackIds[i], track);
+            });
           }
 
           const results = friends.map(f => {
             const tid = f.track.uri?.split(':').pop();
-            const track = trackMap[tid];
+            const track = trackMap.get(tid);
             const friendEnergy = track ? analytics.energyProxy(track) : null;
             const friendArtist = f.track.artist?.toLowerCase() || '';
             const friendHour = f.timestamp ? new Date(f.timestamp).getHours() : myHour;
@@ -498,25 +567,20 @@ async function handlePortMessage(msg, port) {
       case 'get-top-items': {
         // Dashboard time-range toggle. Echo the requested range back so a fast
         // toggle can't render a stale window over a newer one.
-        const range = ['short_term', 'medium_term', 'long_term'].includes(msg.range)
-          ? msg.range : 'short_term';
+        const range = ['short_term', 'medium_term', 'long_term'].includes(msg.range) ? msg.range : 'short_term';
+        const errors = [];
         const [artists, tracks] = await Promise.all([
-          spotify.getTopArtists(range, 20).catch(() => null),
-          spotify.getTopTracks(range, 20).catch(() => null)
+          spotify.getTopArtists(range, 20).catch(collectApiError(errors, 'Top Artists')),
+          spotify.getTopTracks(range, 20).catch(collectApiError(errors, 'Top Tracks'))
         ]);
         port.postMessage({
           type: 'top-items',
-          data: { range, topArtists: artists?.items || [], topTracks: tracks?.items || [] }
+          data: { range, topArtists: artists?.items || [], topTracks: tracks?.items || [], errors }
         });
         break;
       }
       case 'get-playlist-tracks': {
-        // Spotify 403s item reads on playlists the connected account doesn't
-        // own (Feb 2026 API). The popup gates owned-only, but guard here too so
-        // a 403 degrades to a clean empty state instead of a generic error toast
-        // and a stuck "Loading…" overlay.
-        const items = await spotify.getPlaylistItems(msg.playlistId, msg.limit || 100)
-          .catch(e => { console.warn('[ShardTune BG] playlist items:', e.message); return null; });
+        const items = await spotify.getPlaylistItems(msg.playlistId, msg.limit);
         port.postMessage({
           type: 'playlist-tracks',
           data: { playlistId: msg.playlistId, contextUri: msg.contextUri, items }
@@ -544,50 +608,59 @@ async function handlePortMessage(msg, port) {
         port.postMessage({ type: 'search-results', data: results, seq: msg.seq });
         break;
       }
-      case 'get-audio-features':
-        // Deprecated - audio-features API returns 403 for new apps
-        break;
       case 'get-liked-songs': {
         const liked = await spotify.getLikedSongs(msg.limit || 50, msg.offset || 0);
         broadcast({ type: 'liked-songs', data: liked });
         break;
       }
       case 'clear-analytics':
-        analytics.invalidateCaches();
-        await storage.remove('peakHours');
-        await storage.remove('musicMemory');
-        await storage.remove('streak');
-        analytics.resetSession();
-        notifs.resetSession();
+        await analytics.clearAnalytics();
+        await notifs.resetSession();
         lastHistory = null;
         lastHistoryTime = 0;
+        broadcast({ type: 'analytics-cleared' });
         break;
       case 'logout':
         await analytics.flush();
         await spotify.logout();
-        // Also drop the harvested Spotify *web* bearer token (used for the
-        // unofficial friend-activity endpoint) so logout fully clears the
-        // user's credentials, not just the OAuth pair.
-        await storage.remove('shardtune_web_token');
-        await storage.remove('shardtune_web_token_ts');
-        lastState = null;
-        lastHistory = null;
-        lastHistoryTime = 0;
-        lastPlaylists = null;
-        friendsCache = null;
-        friendsCacheTime = 0;
-        isAuthenticated = false;
-        analytics.resetSession();
+        await analytics.resetSession();
         analytics.invalidateCaches();
-        notifs.resetSession();
-        broadcast({ type: 'auth-required' });
+        await notifs.resetSession();
+        clearWorkerCaches();
+        await requireAuth();
         break;
     }
   } catch (err) {
+    if (err.code === 'AUTH_REQUIRED') {
+      await requireAuth(err);
+      return;
+    }
+    if (err.code === 'INVALID_CLIENT') {
+      connectionError = err.message;
+      broadcast({ type: 'connection-error', data: connectionError });
+      pollRequested = false;
+      stopFastPolling();
+      chrome.alarms.clear(ALARM_POLL);
+    }
+
+    let message;
+    if (msg.action === 'get-playlist-tracks') {
+      const error = err.status === 403 ? 'Spotify denied access to this playlist.'
+        : err.status === 404 ? 'Playlist not found or not available in the API. Spotify editorial playlists are not supported.'
+        : err.message;
+      message = { type: 'playlist-tracks', data: { playlistId: msg.playlistId, contextUri: msg.contextUri, error } };
+    } else if (msg.action === 'search') {
+      message = { type: 'search-results', seq: msg.seq, error: err.message };
+    } else if (msg.action === 'get-liked-songs' || msg.action === 'get-devices') {
+      message = { type: msg.action === 'get-liked-songs' ? 'liked-songs' : 'devices', data: { error: err.message } };
+    } else {
+      message = { type: 'error', data: { message: err.message, code: err.code, status: err.status } };
+    }
+
     try {
-      port.postMessage({ type: 'error', data: err.message });
+      port.postMessage(message);
     } catch (e) {
-      console.error('[ShardTune BG] Error sending error message:', err.message);
+      console.error('[ShardTune BG] Error sending error message:', e.message);
     }
   }
 }
@@ -596,9 +669,6 @@ async function handlePortMessage(msg, port) {
 
 chrome.commands.onCommand.addListener(async command => {
   try {
-    const token = await spotify.getValidToken();
-    if (!token) return;
-
     switch (command) {
       case 'toggle-playback': {
         const fresh = await spotify.getPlayerState();

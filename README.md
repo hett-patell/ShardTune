@@ -38,14 +38,18 @@ Full player controls right from the popup — no need to tab over to Spotify.
 - **Transport Controls** — play/pause, next/prev, shuffle, repeat (with visual repeat-one indicator)
 - **Volume Control** — with graceful handling for devices that don't support it
 - **Queue Management** — view and play upcoming tracks, auto-refreshes on track change
-- **Search** — find and play tracks or artists directly from the popup
+- **Search** — find and play tracks or artists directly from the popup. Best Match appears only when Spotify returns one.
 - **Add to Queue** — queue any search result with one click
 - **Like/Save** — save tracks to your library instantly
-- **Playlists** — open a playlist to browse its tracks and play any one in context, or play the whole thing
+- **Playlists** — browse tracks in playlists you own or collaborate on. Play a listed track in context or play the whole playlist where Spotify permits it.
 - **Device Switching** — move playback between Spotify Connect devices
 - **Copy Track Link** — one-click copy to clipboard
 - **Sleep Timer** — 15/30/45/60 min presets or custom duration (up to 8 hours), with live countdown badge
 - **Session Stats** — minutes listened, skips, unique artists, day streak
+
+### Appearance
+
+Choose from seven themes in Settings: Default, Editorial Light, Editorial Dark, Terminal, Signal Deck, Record Sleeve, and Night Drive. Your choice applies to both the popup and the dashboard.
 
 ### Analytics Dashboard
 
@@ -55,7 +59,7 @@ A full-page dashboard that breaks down your listening habits. All data is comput
 - **Peak Hours** — discover when you listen most across a 24-hour breakdown
 - **Music Memory** — 7-day x 24-hour grid of your listening patterns
 - **Session Vibe** — mood and energy analysis for your current session
-- **Taste Profile** — energy, popularity, and variety metrics from your top tracks
+- **Taste Profile** — an energy estimate from track length and explicit tags, plus variety metrics from your top tracks
 - **Library Stats** — liked songs count, unique artists, recent additions
 - **Top Artists & Tracks** — your most-played music, ranked over the last 4 weeks, 6 months, or all time
 - **Listening Log** — chronological history of recently played tracks
@@ -86,9 +90,9 @@ Customize these at `chrome://extensions/shortcuts`.
 
 ## Getting Started
 
-ShardTune uses a **BYO-Client-ID** model — you register your own Spotify app and keep full control of your credentials. No middleman server, no telemetry.
+ShardTune uses Spotify’s **Personal API** with a **bring-your-own Client ID** model: you register your own Spotify app. There’s no middleman server or telemetry.
 
-> **Heads up:** Playback control (play/pause/skip/volume) requires **Spotify Premium**. That's a Spotify API restriction, not ours. Free accounts can still view now-playing info and analytics.
+> Spotify requires the app owner to have **Premium**. The owner can allowlist up to **five additional users** in the Spotify Developer Dashboard. The account you connect for playback control must also have **Premium**, even if it is not the owner.
 
 ### 1. Create a Spotify App
 
@@ -100,6 +104,7 @@ ShardTune uses a **BYO-Client-ID** model — you register your own Spotify app a
    http://127.0.0.1:43827/spotify/callback
    ```
 5. Save and copy your **Client ID**
+6. If anyone other than the owner will connect, add their Spotify accounts to the app's user allowlist (up to five).
 
 ### 2. Install the Extension
 
@@ -117,7 +122,8 @@ git clone https://github.com/hett-patell/ShardTune.git
 1. Click the ShardTune icon in your toolbar
 2. Paste your **Client ID** and hit **Save**
 3. Click **Connect Spotify** and authorize
-4. You're in
+
+Spotify requires you to authorize again after six months. When prompted, open ShardTune and click **Connect Spotify** to reauthorize with the same Client ID.
 
 ---
 
@@ -134,7 +140,7 @@ popup / dashboard  <──port──>  service worker (MV3)  <──Web API─�
 - **Auth** — OAuth 2.0 PKCE with loopback redirect. Tokens stored locally, refreshed with a mutex to prevent stampede.
 - **Polling** — Single-flight polling with fast interval when the popup is open, durable alarm fallback for service worker eviction. Respects `429 Retry-After`.
 - **Analytics** — 100% local computation. Peak hours, music memory, and streaks persist through write-through caching so MV3 worker eviction doesn't lose data.
-- **Energy Proxy** — Spotify has retired several Web API endpoints for new apps (audio-features, recommendations, related-artists), so energy is a deterministic proxy from popularity, duration, and explicitness — no deprecated calls.
+- **Energy Estimate** — ShardTune uses track length and explicit tags as a local heuristic. It is not measured from audio and does not use track popularity, which Spotify’s Personal API does not provide.
 
 ---
 
