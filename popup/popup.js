@@ -16,6 +16,8 @@ function connectPort() {
 
   port.onDisconnect.addListener(() => {
     portAlive = false;
+    pendingControls.clear();
+    resetClearDataButton();
     if (shouldReconnect) {
       setTimeout(connectPort, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY);
@@ -28,17 +30,22 @@ function connectPort() {
     reconnectDelay = 1000;
     handleMessage(msg);
   });
+  send({ action: 'check-client-id' });
 }
 
 function send(msg) {
   if (portAlive && port) {
-    try { port.postMessage(msg); } catch (e) { 
+    try {
+      port.postMessage(msg);
+      return true;
+    } catch (e) {
       console.error('[ShardTune Popup] Send failed:', e);
       portAlive = false; 
     }
   } else {
     console.warn('[ShardTune Popup] Port not alive:', { portAlive, port: !!port });
   }
+  return false;
 }
 
 connectPort();
@@ -53,6 +60,7 @@ const els = {
   authError: $('auth-error'),
   setupSection: $('setup-section'),
   clientIdInput: $('client-id-input'),
+  changeClientIdBtn: $('change-client-id-btn'),
   redirectUri: $('redirect-uri'),
   greetingLabel: $('greeting-label'),
   greetingNameLg: $('greeting-name-lg'),
@@ -131,6 +139,10 @@ let availableDeviceList = [];
 let progressTimer = null;
 let seeking = false;
 let changingVolume = false;
+let shuffleState = false;
+let repeatState = 'off';
+let controlSeq = 0;
+const pendingControls = new Map();
 
 const sheetBody = els.sheet.querySelector('.sheet-body');
 const panels = sheetBody.querySelectorAll('[data-panel]');
@@ -162,14 +174,6 @@ function updateGreeting() {
   }
 }
 
-// Load cached name immediately so the greeting shows your name without a flash
-chrome.storage.local.get('displayName', r => {
-  if (r.displayName && !userName) {
-    userName = r.displayName;
-    updateGreeting();
-  }
-});
-
 // Decide the initial screen from the stored session so the popup doesn't flash
 // "Connect Spotify" on a cold service worker. A stored token (or refresh token)
 // means we're logged in — show the player right away; if the token turns out to
@@ -196,8 +200,13 @@ for (const button of [els.redirectUri, els.sRedirectUri]) {
   });
 }
 
-send({ action: 'check-client-id' });
 els.sAboutVer.textContent = `v${chrome.runtime.getManifest().version}`;
+const resumePolling = $('resume-polling');
+resumePolling.addEventListener('click', () => send({ action: 'resume-polling' }));
+
+chrome.storage.local.get('client_id', r => {
+  if (r.client_id && !els.clientIdInput.value) els.clientIdInput.value = r.client_id;
+});
 
 els.setupSection.addEventListener('submit', e => {
   e.preventDefault();
@@ -211,12 +220,28 @@ els.setupSection.addEventListener('submit', e => {
   send({ action: 'set-client-id', clientId: id });
 });
 
+function showSetupEditor() {
+  els.setupSection.classList.remove('hidden');
+  els.authBtn.classList.add('hidden');
+  els.changeClientIdBtn.classList.add('hidden');
+}
+
 function showSetupDone() {
   const focusedSetup = els.setupSection.contains(document.activeElement);
   els.setupSection.classList.add('hidden');
   els.authBtn.classList.remove('hidden');
+  els.changeClientIdBtn.classList.remove('hidden');
   if (focusedSetup) els.authBtn.focus();
 }
+
+els.changeClientIdBtn.addEventListener('click', () => {
+  chrome.storage.local.get('client_id', r => {
+    els.clientIdInput.value = r.client_id || '';
+  });
+  els.authError.classList.add('hidden');
+  showSetupEditor();
+  els.clientIdInput.focus();
+});
 
 // --- Trays ---
 
@@ -291,7 +316,6 @@ $('settings-client').addEventListener('submit', e => {
     return;
   }
   send({ action: 'set-client-id', clientId: id });
-  showToast('Client ID saved');
 });
 
 // --- Settings: Notifications ---
@@ -312,9 +336,18 @@ $('settings-client').addEventListener('submit', e => {
 
 // --- Settings: Clear Data ---
 
+function resetClearDataButton() {
+  els.sClearData.disabled = false;
+  els.sClearData.textContent = 'Clear';
+}
+
 els.sClearData.addEventListener('click', () => {
-  send({ action: 'clear-analytics' });
-  showToast('Analytics data cleared');
+  els.sClearData.disabled = true;
+  els.sClearData.textContent = 'Clearing…';
+  if (!send({ action: 'clear-analytics' })) {
+    resetClearDataButton();
+    showToast('Could not contact ShardTune. Try again.');
+  }
 });
 
 // --- Settings: Shortcuts ---
@@ -563,6 +596,12 @@ function resetPlayerView() {
   renderVolume(null);
   renderProgress(0, 0);
   updateWaveform(null);
+  pendingControls.clear();
+  shuffleState = false;
+  repeatState = 'off';
+  resumePolling.hidden = true;
+  els.shuffleBtn.setAttribute('aria-pressed', 'false');
+  setRepeat('off');
   els.queueList.innerHTML = '<p class="empty">Waiting for playback…</p>';
   els.playlistsList.innerHTML = '<p class="empty">Waiting for playlists…</p>';
   els.playlistItems.innerHTML = '';
@@ -673,7 +712,7 @@ function setRepeat(mode) {
   setButtonLabel(els.repeatBtn, `Repeat: ${mode}`);
 }
 
-function renderState(state, availableDevices) {
+function renderState(state, availableDevices, controlsCurrent) {
   if (!state || !state.item) {
     currentState = null;
     currentTrackUri = null;
@@ -744,11 +783,15 @@ function renderState(state, availableDevices) {
   renderProgress(state.progress_ms || 0, track.duration_ms || 0);
   renderVolume(state.device);
 
-  const shuffled = state.shuffle_state === true;
-  els.shuffleBtn.setAttribute('aria-pressed', String(shuffled));
-  // Spotify's queue API can't expose true shuffle order — flag it as approximate.
-  els.queueNote.classList.toggle('hidden', !shuffled);
-  setRepeat(state.repeat_state || 'off');
+  if (controlsCurrent && !pendingControls.has('shuffle')) {
+    shuffleState = state.shuffle_state === true;
+    els.shuffleBtn.setAttribute('aria-pressed', String(shuffleState));
+  }
+  els.queueNote.classList.toggle('hidden', !shuffleState);
+  if (controlsCurrent && !pendingControls.has('repeat')) {
+    repeatState = state.repeat_state || 'off';
+    setRepeat(repeatState);
+  }
 
   updateWaveform(state);
 
@@ -775,18 +818,10 @@ function renderAnalytics(data) {
 }
 
 function renderQueue(data) {
-  // Spotify's /me/player/queue is the only public source for "up next", and it
-  // can echo the current track and return consecutive duplicates. Clean those
-  // out. (Note: the API does NOT expose true shuffle order — that order isn't
-  // retrievable, so this list is best-effort under shuffle/radio.)
-  const currentId = data?.currently_playing?.id || currentState?.item?.id || null;
-  const tracks = [];
-  for (const t of (data?.queue || [])) {
-    if (!t || !t.id || t.id === currentId) continue;
-    if (tracks.length && tracks[tracks.length - 1].id === t.id) continue;
-    tracks.push(t);
-    if (tracks.length >= 3) break;
-  }
+  // The queue can legitimately contain the same track more than once (for
+  // example repeat-one or a user-added duplicate), so preserve every entry.
+  // (The API does NOT expose true shuffle order — best-effort under shuffle.)
+  const tracks = (data?.queue || []).filter(t => t && t.id).slice(0, 3);
 
   if (!tracks.length) {
     els.queueList.innerHTML = '<p class="empty">Queue empty</p>';
@@ -1015,17 +1050,20 @@ els.nextBtn.addEventListener('click', () => send({ action: 'next' }));
 els.prevBtn.addEventListener('click', () => send({ action: 'previous' }));
 
 els.shuffleBtn.addEventListener('click', () => {
-  const newState = !(currentState?.shuffle_state === true);
-  send({ action: 'shuffle', state: newState });
+  const newState = !shuffleState;
+  shuffleState = newState;
+  pendingControls.set('shuffle', ++controlSeq);
+  send({ action: 'shuffle', state: newState, seq: controlSeq });
   els.shuffleBtn.setAttribute('aria-pressed', String(newState));
 });
 
 els.repeatBtn.addEventListener('click', () => {
   const modes = ['off', 'context', 'track'];
-  const current = currentState?.repeat_state || 'off';
-  const nextIdx = (modes.indexOf(current) + 1) % modes.length;
+  const nextIdx = (modes.indexOf(repeatState) + 1) % modes.length;
   const next = modes[nextIdx];
-  send({ action: 'repeat', mode: next });
+  repeatState = next;
+  pendingControls.set('repeat', ++controlSeq);
+  send({ action: 'repeat', mode: next, seq: controlSeq });
   setRepeat(next);
 });
 
@@ -1188,7 +1226,11 @@ els.logoutBtn.addEventListener('click', () => {
 function handleMessage(msg) {
   switch (msg.type) {
     case 'client-id-status':
-      if (msg.data) showSetupDone();
+      if (msg.data) {
+        showSetupDone();
+      } else {
+        showSetupEditor();
+      }
       break;
     case 'client-id-saved':
       showSetupDone();
@@ -1204,23 +1246,34 @@ function handleMessage(msg) {
       showAuthError(msg.data);
       break;
     case 'state':
-      if (authenticated) showPlayer();
-      renderState(msg.data, msg.devices);
+      if (!authenticated) return;
+      showPlayer();
+      renderState(msg.data, msg.devices, msg.controlsCurrent !== false);
+      break;
+    case 'control-settled':
+      if (pendingControls.get(msg.action) === msg.seq) pendingControls.delete(msg.action);
+      break;
+    case 'quota-paused':
+    case 'quota-resumed':
+      resumePolling.hidden = msg.type === 'quota-resumed';
       break;
     case 'analytics':
+      if (!authenticated) return;
       renderAnalytics(msg.data);
       break;
     case 'queue':
+      if (!authenticated) return;
       renderQueue(msg.data);
       break;
     case 'devices':
+      if (!authenticated) return;
       renderDevices(msg.data);
       break;
     case 'profile': {
+      if (!authenticated) return;
       const name = msg.data?.display_name || msg.data?.id;
       if (name) {
         userName = name;
-        chrome.storage.local.set({ displayName: name });
         updateGreeting();
       }
       break;
@@ -1233,12 +1286,15 @@ function handleMessage(msg) {
         els.authBtnLabel.textContent = 'Connect Spotify';
         els.authBtn.disabled = false;
       }
+      resetClearDataButton();
       break;
     case 'analytics-cleared':
       els.statMin.textContent = '0';
       els.statSkips.textContent = '0';
       els.statArtists.textContent = '0';
       els.statStreak.textContent = '0d';
+      if (els.sClearData.disabled) showToast('Analytics data cleared');
+      resetClearDataButton();
       break;
     case 'connection-error':
       showToast(msg.data);
@@ -1270,6 +1326,7 @@ function handleMessage(msg) {
       }
       break;
     case 'saved-status':
+      if (!authenticated) return;
       if (msg.data?.trackId === currentTrackId) {
         isTrackSaved = msg.data.saved;
         updateLikeButton();
@@ -1279,18 +1336,22 @@ function handleMessage(msg) {
       }
       break;
     case 'playlists':
+      if (!authenticated) return;
       renderPlaylists(msg.data);
       break;
     case 'playlist-tracks':
+      if (!authenticated) return;
       renderPlaylistTracks(msg.data);
       break;
     case 'update-info':
       showUpdateStatus(msg.data);
       break;
     case 'search-results':
+      if (!authenticated) return;
       if (activePanel === 'search' && msg.seq === searchSeq) renderSearchResults(msg.data, msg.error);
       break;
     case 'queue-added':
+      if (!authenticated) return;
       showToast('Added to queue');
       setTimeout(() => send({ action: 'get-queue' }), 500);
       break;
@@ -1298,6 +1359,7 @@ function handleMessage(msg) {
       const errMsg = typeof msg.data === 'string' ? msg.data : (msg.data?.message || 'Something went wrong');
       console.error('ShardTune:', errMsg);
       showToast(errMsg);
+      resetClearDataButton();
       break;
     }
   }

@@ -28,6 +28,7 @@
         <button id="redirect-uri" class="code" type="button" title="Copy redirect URI"></button>
       </form>
       <button id="auth-btn" class="primary connect hidden" type="button"><span id="auth-btn-label">Connect Spotify</span><svg class="icon" aria-hidden="true"><use href="ui.svg#arrow"></use></svg></button>
+      <button id="change-client-id-btn" class="text-btn hidden" type="button">Change Client ID</button>
       <div class="welcome-tools">
         <button id="dashboard-auth-btn" class="text-btn" type="button">Open dashboard</button>
         <button id="settings-auth-btn" class="text-btn" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="ui.svg#settings"></use></svg> Settings</button>
@@ -44,7 +45,7 @@
           <button id="settings-btn" class="icon-btn" type="button" title="Settings" aria-label="Settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="ui.svg#settings"></use></svg></button>
         </div>
       </header>
-      <div class="greeting-bar"><span id="greeting-label" class="eyebrow"></span><span id="greeting-name-lg"></span></div>
+      <div class="greeting-bar"><span id="greeting-label" class="eyebrow"></span><span id="greeting-name-lg"></span><button id="resume-polling" class="text-btn" type="button" hidden>Retry Spotify polling</button></div>
       <div class="page-scroll">
         <section class="player" aria-labelledby="track-name">
           <div class="hero">

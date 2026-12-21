@@ -121,7 +121,7 @@ git clone https://github.com/hett-patell/ShardTune.git
 
 1. Click the ShardTune icon in your toolbar
 2. Paste your **Client ID** and hit **Save**
-3. Click **Connect Spotify** and authorize
+3. Click **Connect Spotify** and authorize. If Spotify rejects the Client ID, use **Change Client ID** on the sign-in screen.
 
 Spotify requires you to authorize again after six months. When prompted, open ShardTune and click **Connect Spotify** to reauthorize with the same Client ID.
 
@@ -138,7 +138,7 @@ popup / dashboard  <──port──>  service worker (MV3)  <──Web API─�
 ```
 
 - **Auth** — OAuth 2.0 PKCE with loopback redirect. Tokens stored locally, refreshed with a mutex to prevent stampede.
-- **Polling** — Single-flight polling with fast interval when the popup is open, durable alarm fallback for service worker eviction. Respects `429 Retry-After`.
+- **Polling** — Respects `429 Retry-After`. If Spotify’s quota runs out, automatic polling stays paused after the cooldown. Use **Retry Spotify polling** in the popup to resume.
 - **Analytics** — 100% local computation. Peak hours, music memory, and streaks persist through write-through caching so MV3 worker eviction doesn't lose data.
 - **Energy Estimate** — ShardTune uses track length and explicit tags as a local heuristic. It is not measured from audio and does not use track popularity, which Spotify’s Personal API does not provide.
 

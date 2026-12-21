@@ -6,6 +6,8 @@ const initialTime = 1_800_000_000_000;
 let now;
 let stored;
 let instance = 0;
+let createdTabs;
+let removedTabs;
 
 const local = {
   async get(keys) {
@@ -19,7 +21,22 @@ beforeEach(() => {
   now = initialTime;
   Date.now = () => now;
   stored = { client_id: 'fixture-app', access_token: 'fixture-access', refresh_token: 'fixture-refresh', expires_at: now + 3_600_000 };
-  globalThis.chrome = { storage: { local } };
+  createdTabs = [];
+  removedTabs = [];
+  globalThis.chrome = {
+    storage: { local },
+    runtime: { lastError: undefined },
+    tabs: {
+      create: async () => ({ id: 77 }),
+      async update(id, { url }) {
+        createdTabs.push(url);
+      },
+      remove(tabId) {
+        removedTabs.push(tabId);
+        return Promise.resolve();
+      }
+    }
+  };
   globalThis.fetch = () => { throw new Error('Unexpected fetch'); };
 });
 
@@ -242,4 +259,269 @@ test('a second unauthorized response after one refresh sends the user to reconne
   await expect(spotify.getQueue()).rejects.toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
   expect(requests).toEqual(['Bearer fixture-access', 'refresh', 'Bearer renewed']);
   expect(stored).toEqual({ client_id: 'fixture-app' });
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+test('logout during an in-flight refresh discards the late token write', async () => {
+  const spotify = await client();
+  stored.expires_at = now - 1;
+  const started = deferred();
+  const response = deferred();
+  globalThis.fetch = () => {
+    started.resolve();
+    return response.promise;
+  };
+
+  const request = spotify.getQueue();
+  await started.promise;
+  await spotify.logout();
+  response.resolve(Response.json({ access_token: 'late-access', refresh_token: 'late-refresh', expires_in: 3600 }));
+
+  await expect(request).rejects.toMatchObject({ code: 'STALE_SESSION' });
+  expect(stored).toEqual({ client_id: 'fixture-app' });
+});
+
+test('an in-flight refresh cannot clear a newly connected account on invalid_grant', async () => {
+  const spotify = await client();
+  stored.expires_at = now - 1;
+  const started = deferred();
+  const response = deferred();
+  globalThis.fetch = () => {
+    started.resolve();
+    return response.promise;
+  };
+
+  const request = spotify.getQueue();
+  await started.promise;
+  Object.assign(stored, {
+    spotifySessionId: 'new-session',
+    access_token: 'new-access',
+    refresh_token: 'new-refresh',
+    expires_at: now + 3_600_000
+  });
+  response.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+
+  await expect(request).rejects.toMatchObject({ code: 'STALE_SESSION' });
+  expect(stored).toMatchObject({
+    spotifySessionId: 'new-session',
+    access_token: 'new-access',
+    refresh_token: 'new-refresh'
+  });
+});
+
+test('a stale 401 response is not retried with a newly connected account token', async () => {
+  const spotify = await client();
+  const oldSession = await spotify.getSessionId();
+  const started = deferred();
+  const response = deferred();
+  let calls = 0;
+  globalThis.fetch = () => {
+    calls++;
+    started.resolve();
+    return response.promise;
+  };
+
+  const request = spotify.getQueue();
+  await started.promise;
+  Object.assign(stored, {
+    spotifySessionId: 'new-session',
+    access_token: 'new-access',
+    refresh_token: 'new-refresh',
+    expires_at: now + 3_600_000
+  });
+  response.resolve(Response.json({ error: { status: 401, message: 'Unauthorized' } }, { status: 401 }));
+
+  await expect(request).rejects.toMatchObject({ code: 'STALE_SESSION' });
+  expect(calls).toBe(1);
+  expect(oldSession).toBeString();
+  expect(stored.spotifySessionId).toBe('new-session');
+  expect(stored.access_token).toBe('new-access');
+});
+
+test('OAuth pending flow survives a worker restart and completes the callback', async () => {
+  const first = await client();
+  const flow = await first.startAuthentication();
+  expect(createdTabs[0]).toContain('https://accounts.spotify.com/authorize?');
+  expect(createdTabs[0]).toContain(`state=${flow.state}`);
+  expect(stored.pendingAuthFlow).toMatchObject({ tabId: 77, state: flow.state });
+
+  const restarted = await client();
+  let exchanges = 0;
+  globalThis.fetch = async url => {
+    exchanges++;
+    expect(url).toBe('https://accounts.spotify.com/api/token');
+    return Response.json({ access_token: 'oauth-access', refresh_token: 'oauth-refresh', expires_in: 3600 });
+  };
+  const redirect = `http://127.0.0.1:43827/spotify/callback?code=fixture-code&state=${flow.state}`;
+  const result = await restarted.handleAuthNavigation({ frameId: 0, tabId: 77, url: redirect });
+
+  expect(result).toEqual({ handled: true, sessionId: stored.spotifySessionId });
+  expect(exchanges).toBe(1);
+  expect(stored.pendingAuthFlow).toBeUndefined();
+  expect(stored.access_token).toBe('oauth-access');
+  expect(stored.refresh_token).toBe('oauth-refresh');
+  expect(stored.spotifySessionId).toBeString();
+  expect(removedTabs).toContain(77);
+
+  const duplicate = await restarted.handleAuthNavigation({ frameId: 0, tabId: 77, url: redirect });
+  expect(duplicate).toEqual({ handled: false });
+  expect(exchanges).toBe(1);
+});
+
+test('closing or expiring the OAuth tab clears the pending flow', async () => {
+  const first = await client();
+  await first.startAuthentication();
+  const closed = await first.handleAuthTabRemoved(77);
+  expect(closed.message).toContain('tab was closed');
+  expect(stored.pendingAuthFlow).toBeUndefined();
+
+  const second = await client();
+  await second.startAuthentication();
+  now += 10 * 60 * 1000 + 1;
+  const expired = await second.expirePendingAuth();
+  expect(expired.message).toContain('timed out');
+  expect(stored.pendingAuthFlow).toBeUndefined();
+  expect(removedTabs).toContain(77);
+});
+
+test('OAuth navigation for another tab is ignored', async () => {
+  const spotify = await client();
+  const flow = await spotify.startAuthentication();
+  const redirect = `http://127.0.0.1:43827/spotify/callback?code=fixture-code&state=${flow.state}`;
+  const result = await spotify.handleAuthNavigation({ frameId: 0, tabId: 999, url: redirect });
+  expect(result).toEqual({ handled: false });
+  expect(stored.pendingAuthFlow).toMatchObject({ state: flow.state, tabId: 77 });
+});
+
+test('disconnecting during the OAuth exchange does not install its credentials', async () => {
+  const spotify = await client();
+  const flow = await spotify.startAuthentication();
+  const started = deferred();
+  const response = deferred();
+  globalThis.fetch = () => { started.resolve(); return response.promise; };
+  const url = `${spotify.getRedirectURL()}?code=fixture-code&state=${flow.state}`;
+  const callback = spotify.handleAuthNavigation({ frameId: 0, tabId: flow.tabId, url });
+  await started.promise;
+  await spotify.cancelPendingAuth();
+  await spotify.logout();
+  response.resolve(Response.json({ access_token: 'late', refresh_token: 'late', expires_in: 3600 }));
+  expect(await callback).toEqual({ handled: false });
+  expect(stored).toEqual({ client_id: 'fixture-app' });
+});
+
+async function worker() {
+  const event = () => {
+    let listen;
+    return { addListener(fn) { listen = fn; }, emit(...args) { return listen(...args); } };
+  };
+  const alarms = new Map();
+  Object.assign(chrome.runtime, { onConnect: event(), onStartup: event(), onInstalled: event() });
+  chrome.tabs.onRemoved = event();
+  chrome.webNavigation = { onBeforeNavigate: event() };
+  chrome.commands = { onCommand: event() };
+  chrome.alarms = {
+    onAlarm: event(),
+    async create(name, info) { alarms.set(name, info); },
+    async clear(name) { return alarms.delete(name); }
+  };
+  await import(`../background.js?worker=${++instance}`);
+  return {
+    alarms,
+    fire: (name, scheduledTime = now) => chrome.alarms.onAlarm.emit({ name, scheduledTime }),
+    connect() {
+      const messages = [];
+      const onMessage = event();
+      const onDisconnect = event();
+      chrome.runtime.onConnect.emit({ onMessage, onDisconnect, postMessage: message => messages.push(message) });
+      return { messages, send: message => onMessage.emit(message), disconnect: () => onDisconnect.emit() };
+    }
+  };
+}
+
+test('a successful playback response arriving after worker logout cannot reopen the player', async () => {
+  const started = deferred();
+  const response = deferred();
+  globalThis.fetch = () => { started.resolve(); return response.promise; };
+  const bg = await worker();
+  const polling = bg.fire('shardtune-poll');
+  await started.promise;
+  const port = bg.connect();
+  try {
+    await port.send({ action: 'logout' });
+    expect(port.messages.some(message => message.type === 'auth-required')).toBe(true);
+    response.resolve(Response.json({ is_playing: true, item: { id: 'old-track' } }));
+    await polling;
+    expect(port.messages.filter(message => ['auth-success', 'state'].includes(message.type))).toEqual([]);
+  } finally {
+    port.disconnect();
+  }
+});
+
+test('a stale sleep alarm neither pauses early nor removes a replacement while pausing', async () => {
+  const started = deferred();
+  const pause = deferred();
+  let pauses = 0;
+  globalThis.fetch = async url => {
+    if (new URL(url).pathname === '/v1/me/player/pause') {
+      pauses++;
+      started.resolve();
+      return pause.promise;
+    }
+    return new Response(null, { status: 204 });
+  };
+  stored.sleepTimer = now + 60_000;
+  const bg = await worker();
+  await bg.fire('shardtune-sleep');
+  expect(pauses).toBe(0);
+  now += 60_000;
+  const firing = bg.fire('shardtune-sleep');
+  await started.promise;
+  const port = bg.connect();
+  try {
+    await port.send({ action: 'set-sleep', minutes: 15 });
+    const replacement = now + 15 * 60_000;
+    pause.resolve(new Response(null, { status: 204 }));
+    await firing;
+    expect(stored.sleepTimer).toBe(replacement);
+    expect(bg.alarms.get('shardtune-sleep')?.when).toBe(replacement);
+    expect(port.messages.some(message => message.type === 'sleep-fired')).toBe(false);
+  } finally {
+    port.disconnect();
+    await port.send({ action: 'logout' });
+  }
+});
+
+test('quota pause survives a worker restart and an expired cooldown until an explicit retry', async () => {
+  let playerReads = 0;
+  globalThis.fetch = async url => {
+    if (new URL(url).pathname !== '/v1/me/player') return Response.json({ devices: [] });
+    return ++playerReads === 1 ? waitResponse(30, 'QUOTA_EXCEEDED') : new Response(null, { status: 204 });
+  };
+  const first = await worker();
+  await first.fire('shardtune-poll');
+  expect(first.alarms.has('shardtune-rate-limit')).toBe(false);
+  expect(first.alarms.has('shardtune-poll')).toBe(false);
+
+  now += 60_000;
+  const restarted = await worker();
+  await restarted.fire('shardtune-poll');
+  await restarted.fire('shardtune-rate-limit');
+  expect(playerReads).toBe(1);
+  const port = restarted.connect();
+  try {
+    await port.send({ action: 'check-client-id' });
+    expect(playerReads).toBe(1);
+    await port.send({ action: 'resume-polling' });
+    await restarted.fire('shardtune-poll');
+    expect(playerReads).toBeGreaterThan(1);
+  } finally {
+    port.disconnect();
+    await port.send({ action: 'logout' });
+  }
 });

@@ -4,12 +4,14 @@ import * as storage from './utils/storage.js';
 import * as buddylist from './utils/buddylist.js';
 import * as notifs from './utils/notifications.js';
 import { checkForUpdates, getUpdateInfo } from './utils/update.js';
+import { getSession as getRuntimeSession, setSession as setRuntimeSession, removeSession as removeRuntimeSession } from './utils/session-storage.js';
 
 const POLL_FAST = 5000;
 const POLL_SLOW_MINUTES = 1;
 const ALARM_POLL = 'shardtune-poll';
 const ALARM_SLEEP = 'shardtune-sleep';
 const ALARM_API_RESUME = 'shardtune-rate-limit';
+const ALARM_AUTH = 'shardtune-auth';
 
 let ports = new Set();
 let pollInterval = null;
@@ -22,13 +24,46 @@ let friendsCacheTime = 0; // timestamp of last friend fetch
 let lastStreakCount = -1; // last known streak count
 let pausedTicks = 0;      // consecutive ticks with no playback
 let isAuthenticated = false;
+let activeSessionId = null;
 let polling = null;       // single-flight guard for poll()
 let pollRequested = false;
 let pollTimer = null;     // debounce timer for post-command refresh
 let rateLimitedUntil = 0; // timestamp until which we should skip polling
 let connectionError = null;
+let quotaPaused = false;
+let quotaStateReady = false;
+const quotaStateReadyPromise = storage.get('quotaPaused').then(value => {
+  quotaPaused = value === true;
+  quotaStateReady = true;
+}).catch(() => { quotaStateReady = true; });
+let authError = null;
+const authErrorReady = getRuntimeSession('authError').then(value => {
+  authError = typeof value === 'string' ? value : null;
+}).catch(() => {});
+
+const SESSION_ACTIONS = new Set([
+  'play', 'pause', 'next', 'previous', 'seek', 'volume', 'shuffle', 'repeat', 'transfer',
+  'get-devices', 'get-queue', 'get-profile', 'get-history', 'get-friends', 'get-vibe-sync',
+  'check-saved', 'toggle-save', 'get-playlists', 'play-playlist', 'get-top-items',
+  'get-playlist-tracks', 'add-to-queue', 'search', 'get-liked-songs', 'get-analytics', 'get-music-memory', 'get-sleep'
+]);
+let sessionRevision = 0;
+let signingOut = false;
+let controlQueue = Promise.resolve();
+let controlRevision = 0;
+let pendingControls = 0;
+let sleepQueue = Promise.resolve();
 
 // --- Port Management ---
+
+async function sendCachedState(port) {
+  const revision = sessionRevision;
+  if (!isAuthenticated || !(await spotify.isSessionCurrent(activeSessionId)) || revision !== sessionRevision) return;
+  port.postMessage({ type: 'auth-success' });
+  if (lastState) port.postMessage({ type: 'state', data: lastState, controlsCurrent: !pendingControls });
+  if (lastPlaylists) port.postMessage({ type: 'playlists', data: lastPlaylists });
+  if (lastHistory) port.postMessage({ type: 'history', data: lastHistory });
+}
 
 chrome.runtime.onConnect.addListener(port => {
   ports.add(port);
@@ -40,25 +75,22 @@ chrome.runtime.onConnect.addListener(port => {
     }
   });
 
-  startFastPolling();
+  quotaStateReadyPromise.then(() => {
+    if (quotaPaused) port.postMessage({ type: 'quota-paused' });
+    else if (ports.size > 0) startFastPolling();
+  }).catch(() => {});
   // The slow alarm is left running as a durable fallback that survives
   // service-worker eviction; single-flight poll() collapses any overlap.
 
-  if (isAuthenticated) {
-    port.postMessage({ type: 'auth-success' });
-    if (lastState) {
-      port.postMessage({ type: 'state', data: lastState });
+  sendCachedState(port).catch(() => {});
+  authErrorReady.then(() => {
+    if (authError) {
+      try { port.postMessage({ type: 'auth-error', data: authError }); } catch {}
     }
-    if (lastPlaylists) {
-      port.postMessage({ type: 'playlists', data: lastPlaylists });
-    }
-    if (lastHistory) {
-      port.postMessage({ type: 'history', data: lastHistory });
-    }
-  }
+  }).catch(() => {});
   if (connectionError) port.postMessage({ type: 'connection-error', data: connectionError });
 
-  port.onMessage.addListener(msg => handlePortMessage(msg, port));
+  port.onMessage.addListener(msg => handlePortMessage(msg, port).catch(console.error));
 });
 
 function broadcast(message) {
@@ -74,30 +106,60 @@ function clearWorkerCaches() {
   lastPlaylists = null;
   friendsCache = null;
   friendsCacheTime = 0;
+  friendsInFlight = null;
   connectionError = null;
+  activeSessionId = null;
 }
 
-async function requireAuth(error) {
+async function setAuthError(message) {
+  authError = message;
+  await setRuntimeSession('authError', message);
+}
+
+async function clearAuthError() {
+  authError = null;
+  await removeRuntimeSession('authError');
+}
+
+async function requireAuth(error, expectedSession) {
+  if (signingOut) return;
+  signingOut = true;
+  const revision = ++sessionRevision;
+  const cancel = expectedSession === undefined ? spotify.cancelPendingAuth() : null;
+  const logout = spotify.logout(expectedSession);
   isAuthenticated = false;
   pollRequested = false;
   rateLimitedUntil = 0;
   pausedTicks = 0;
+  quotaPaused = false;
   stopFastPolling();
+  analytics.invalidateCaches();
   clearWorkerCaches();
-  await Promise.all([
-    chrome.alarms.clear(ALARM_POLL),
-    chrome.alarms.clear(ALARM_SLEEP),
-    chrome.alarms.clear(ALARM_API_RESUME),
-    storage.remove('sleepTimer'),
-    analytics.resetSession(),
-    notifs.resetSession()
-  ]);
-  broadcast({ type: 'auth-required', data: error?.status ? error.message : undefined });
+  clearTimeout(pollTimer);
+  try {
+    if (!(await logout)) return;
+    await Promise.all([
+      cancel,
+      cancel && chrome.alarms.clear(ALARM_AUTH),
+      chrome.alarms.clear(ALARM_POLL),
+      chrome.alarms.clear(ALARM_API_RESUME),
+      mutateSleep(async () => {
+        await chrome.alarms.clear(ALARM_SLEEP);
+        await storage.remove(['sleepTimer', 'sleepTimerId']);
+      }),
+      storage.remove('quotaPaused'),
+      analytics.resetSession(),
+      notifs.resetSession()
+    ]);
+    if (revision === sessionRevision) broadcast({ type: 'auth-required', data: error?.status ? error.message : undefined });
+  } finally {
+    signingOut = false;
+  }
 }
 
 function collectApiError(errors, label) {
   return error => {
-    if (error.code === 'AUTH_REQUIRED') throw error;
+    if (['AUTH_REQUIRED', 'STALE_SESSION', 'QUOTA_EXCEEDED', 'INVALID_CLIENT'].includes(error.code)) throw error;
     errors.push(`${label}: ${error.message}`);
     return null;
   };
@@ -106,6 +168,7 @@ function collectApiError(errors, label) {
 // --- Polling ---
 
 function startFastPolling() {
+  if (signingOut || quotaPaused) return;
   if (pollInterval) return;
   pollInterval = setInterval(poll, POLL_FAST);
   poll();
@@ -119,7 +182,44 @@ function stopFastPolling() {
 }
 
 function startSlowPolling() {
-  chrome.alarms.create(ALARM_POLL, { periodInMinutes: POLL_SLOW_MINUTES });
+  if (signingOut) return;
+  if (quotaStateReady) {
+    if (quotaPaused) return;
+    chrome.alarms.create(ALARM_POLL, { periodInMinutes: POLL_SLOW_MINUTES });
+    return;
+  }
+  quotaStateReadyPromise.then(() => {
+    if (!quotaPaused) chrome.alarms.create(ALARM_POLL, { periodInMinutes: POLL_SLOW_MINUTES });
+  });
+}
+
+async function clearQuotaPause() {
+  await quotaStateReadyPromise;
+  quotaPaused = false;
+  await storage.remove('quotaPaused');
+  await chrome.alarms.clear(ALARM_API_RESUME);
+}
+
+async function pausePollingForQuota() {
+  await quotaStateReadyPromise;
+  quotaPaused = true;
+  broadcast({ type: 'quota-paused' });
+  pollRequested = false;
+  stopFastPolling();
+  await storage.set('quotaPaused', true);
+  await Promise.all([chrome.alarms.clear(ALARM_POLL), chrome.alarms.clear(ALARM_API_RESUME)]);
+}
+
+async function resumeAfterUserAction() {
+  await quotaStateReadyPromise;
+  if (!quotaPaused) return;
+  if (await spotify.hasQuotaCooldown()) throw new Error('Spotify’s quota has not reset yet. Try again later.');
+  quotaPaused = false;
+  await storage.remove('quotaPaused');
+  await chrome.alarms.clear(ALARM_API_RESUME);
+  broadcast({ type: 'quota-resumed' });
+  startSlowPolling();
+  if (ports.size > 0) startFastPolling();
 }
 
 // Single-flight: overlapping triggers (5s interval, 60s alarm, post-command
@@ -140,6 +240,12 @@ function poll() {
   return polling;
 }
 
+function enqueueControl(task) {
+  const result = controlQueue.then(task, task);
+  controlQueue = result.catch(() => {});
+  return result;
+}
+
 // Debounced refresh after a transport command — coalesces bursts (e.g. a
 // volume drag) into a single trailing poll.
 function schedulePoll(delay = 400) {
@@ -147,58 +253,111 @@ function schedulePoll(delay = 400) {
   pollTimer = setTimeout(() => { pollTimer = null; poll(); }, delay);
 }
 
+function mutateSleep(task) {
+  const result = sleepQueue.then(task);
+  sleepQueue = result.catch(() => {});
+  return result;
+}
+
+async function handleSleepAlarm(alarm) {
+  const revision = sessionRevision;
+  const sessionId = await spotify.getSessionId();
+  const timer = await mutateSleep(() => storage.getAll(['sleepTimer', 'sleepTimerId']));
+  const expiresAt = timer.sleepTimer;
+  if (signingOut || revision !== sessionRevision || !expiresAt ||
+      expiresAt > Math.min(Date.now(), alarm.scheduledTime)) return;
+
+  let error;
+  try {
+    await spotify.pause(sessionId);
+  } catch (err) {
+    if (revision !== sessionRevision || err.code === 'STALE_SESSION') return;
+    if (err.code === 'AUTH_REQUIRED') return requireAuth(err, sessionId);
+    error = err;
+  }
+
+  await mutateSleep(async () => {
+    const current = await storage.getAll(['sleepTimer', 'sleepTimerId']);
+    if (revision !== sessionRevision || current.sleepTimer !== expiresAt || current.sleepTimerId !== timer.sleepTimerId) return;
+    if (error) {
+      const when = Math.max(Date.now() + 60_000, error.retryAt || 0);
+      await chrome.alarms.create(ALARM_SLEEP, { when });
+      broadcast({ type: 'error', data: { message: `Sleep timer couldn't pause playback: ${error.message}` } });
+    } else {
+      await storage.remove(['sleepTimer', 'sleepTimerId']);
+      broadcast({ type: 'sleep-fired' });
+    }
+  });
+}
+
 async function handleAlarm(alarm) {
   if (alarm.name === ALARM_POLL) {
-    poll();
+    await poll();
   }
   if (alarm.name === ALARM_SLEEP) {
-    const expiresAt = await storage.get('sleepTimer');
-    if (!expiresAt) return;
-    try {
-      await spotify.pause();
-      await storage.remove('sleepTimer');
-      broadcast({ type: 'sleep-fired' });
-    } catch (err) {
-      if (err.code === 'AUTH_REQUIRED') {
-        await requireAuth(err);
-        return;
-      }
-      broadcast({ type: 'error', data: { message: `Sleep timer couldn't pause playback: ${err.message}. Retrying in 1 minute.` } });
-      chrome.alarms.create(ALARM_SLEEP, { delayInMinutes: 1 });
-    }
+    await handleSleepAlarm(alarm);
   }
   if (alarm.name === ALARM_API_RESUME) {
+    await quotaStateReadyPromise;
+    if (quotaPaused) return;
     rateLimitedUntil = 0;
     if (ports.size > 0) startFastPolling();
     startSlowPolling();
   }
+  if (alarm.name === ALARM_AUTH) {
+    const error = await spotify.expirePendingAuth();
+    if (error) {
+      await setAuthError(error.message);
+      broadcast({ type: 'auth-error', data: error.message });
+    }
+  }
 }
 
-chrome.alarms.onAlarm.addListener(alarm => { handleAlarm(alarm).catch(() => {}); });
+chrome.alarms.onAlarm.addListener(alarm => handleAlarm(alarm).catch(console.error));
 
 async function doPoll() {
-  if (Date.now() < rateLimitedUntil) return;
+  await quotaStateReadyPromise;
+  if (quotaPaused) {
+    stopFastPolling();
+    return;
+  }
+  if (signingOut || Date.now() < rateLimitedUntil) return;
+
+  const revision = sessionRevision;
+  const controlsAtStart = controlRevision;
+  const sessionId = await spotify.getSessionId();
+  const stillActive = async () => await spotify.isSessionCurrent(sessionId) && revision === sessionRevision;
   try {
-    const state = await spotify.getPlayerState();
+    if (revision !== sessionRevision) return;
+    if (!sessionId && !isAuthenticated) {
+      stopFastPolling();
+      return;
+    }
+    const state = await spotify.getPlayerState(sessionId);
+    if (!(await stillActive())) return;
     lastState = state;
     connectionError = null;
 
-    if (!isAuthenticated) {
+    if (!isAuthenticated || activeSessionId !== sessionId) {
       isAuthenticated = true;
+      activeSessionId = sessionId;
       startSlowPolling();
       broadcast({ type: 'auth-success' });
     }
 
     const { trackChanged } = await analytics.processPlayerState(state);
+    if (!(await stillActive())) return;
 
     if (state) {
       if (state.is_playing) {
         // Streak is idempotent per day — safe to call each tick while playing.
         await analytics.updateStreak();
+        if (!(await stillActive())) return;
         // Peak hours / music memory count "plays" — increment once per track,
         // not per poll tick, so they don't skew with poll frequency.
         if (trackChanged && state.item) {
           await analytics.updateTrackAnalytics(analytics.energyProxy(state.item)).catch(() => {});
+          if (!(await stillActive())) return;
         }
         if (trackChanged && state.item) {
           notifs.onTrackChange(state.item).catch(() => {});
@@ -217,15 +376,21 @@ async function doPoll() {
     }
 
     if (!state || !state.item) {
-      const devData = await spotify.getDevices().catch(error => ({ error: error.message }));
+      const devData = await spotify.getDevices(sessionId).catch(error => {
+        if (['AUTH_REQUIRED', 'STALE_SESSION', 'QUOTA_EXCEEDED', 'INVALID_CLIENT'].includes(error.code)) throw error;
+        return { error: error.message };
+      });
+      if (!(await stillActive())) return;
       const devices = devData?.devices?.filter(d => !d.is_restricted) || [];
       broadcast({ type: 'devices', data: devData });
-      broadcast({ type: 'state', data: state, devices });
+      broadcast({ type: 'state', data: state, devices, controlsCurrent: !pendingControls && controlsAtStart === controlRevision });
     } else {
-      broadcast({ type: 'state', data: state });
+      if (!(await stillActive())) return;
+      broadcast({ type: 'state', data: state, controlsCurrent: !pendingControls && controlsAtStart === controlRevision });
     }
 
     const streak = await analytics.getStreak();
+    if (!(await stillActive())) return;
     broadcast({ type: 'analytics', data: { session, streak } });
 
     // Auto-downshift to slow polling when paused or no device active
@@ -246,8 +411,9 @@ async function doPoll() {
       if (ports.size > 0) startFastPolling();
     }
   } catch (err) {
+    if (revision !== sessionRevision || err.code === 'STALE_SESSION') return;
     if (err.code === 'AUTH_REQUIRED') {
-      await requireAuth(err);
+      await requireAuth(err, sessionId);
       return;
     }
 
@@ -257,6 +423,13 @@ async function doPoll() {
       pollRequested = false;
       stopFastPolling();
       chrome.alarms.clear(ALARM_POLL);
+      return;
+    }
+
+    if (err.code === 'QUOTA_EXCEEDED') {
+      await pausePollingForQuota();
+      connectionError = err.message;
+      broadcast({ type: 'connection-error', data: connectionError });
       return;
     }
 
@@ -274,6 +447,47 @@ async function doPoll() {
   }
 }
 
+async function activateAuthenticatedSession(sessionId) {
+  if (signingOut || !(await spotify.isSessionCurrent(sessionId)) || signingOut) return;
+  const revision = ++sessionRevision;
+  clearWorkerCaches();
+  analytics.invalidateCaches();
+  await analytics.resetSession();
+  await notifs.resetSession();
+  await clearQuotaPause();
+  await clearAuthError();
+  if (!(await spotify.isSessionCurrent(sessionId)) || revision !== sessionRevision) return;
+  isAuthenticated = true;
+  activeSessionId = sessionId;
+  connectionError = null;
+  rateLimitedUntil = 0;
+  pollRequested = false;
+  pausedTicks = 0;
+  broadcast({ type: 'auth-success' });
+  startSlowPolling();
+  if (ports.size > 0) startFastPolling();
+  else await poll();
+}
+
+async function handleAuthNavigation(details) {
+  const result = await spotify.handleAuthNavigation(details);
+  if (!result?.handled) return;
+  if (result.sessionId) {
+    await activateAuthenticatedSession(result.sessionId);
+  } else {
+    const message = result.error?.message || 'Authentication failed';
+    await setAuthError(message);
+    broadcast({ type: 'auth-error', data: message });
+  }
+}
+
+async function handleAuthTabRemoved(tabId) {
+  const error = await spotify.handleAuthTabRemoved(tabId);
+  if (!error) return;
+  await setAuthError(error.message);
+  broadcast({ type: 'auth-error', data: error.message });
+}
+
 // --- Cached Friend Fetch ---
 
 const FRIENDS_CACHE_TTL = 30000; // 30 seconds
@@ -288,20 +502,30 @@ async function getFriendsCached({ allowMint = true, force = false } = {}) {
   // fetch, each call to getFriendActivity() can spawn its own background
   // open.spotify.com tab to mint a web token — two tabs racing.
   if (friendsInFlight) return friendsInFlight;
-  friendsInFlight = buddylist.getFriendActivity({ allowMint })
+  const request = buddylist.getFriendActivity({ allowMint })
     .then(data => {
-      friendsCache = data;
-      friendsCacheTime = Date.now();
+      if (friendsInFlight === request) {
+        friendsCache = data;
+        friendsCacheTime = Date.now();
+      }
       return data;
     })
-    .finally(() => { friendsInFlight = null; });
-  return friendsInFlight;
+    .finally(() => { if (friendsInFlight === request) friendsInFlight = null; });
+  friendsInFlight = request;
+  return request;
 }
 
 // --- Port Message Handling ---
 
 async function handlePortMessage(msg, port) {
+  const revision = sessionRevision;
+  if (signingOut) return;
+  const isSessionAction = SESSION_ACTIONS.has(msg.action);
+  const requestSession = isSessionAction ? await spotify.getSessionId() : null;
+  const sessionCurrent = async () => !isSessionAction ||
+    (await spotify.isSessionCurrent(requestSession) && revision === sessionRevision);
   try {
+    if (revision !== sessionRevision) return;
     switch (msg.action) {
       case 'check-client-id': {
         const has = await spotify.hasClientId();
@@ -309,43 +533,35 @@ async function handlePortMessage(msg, port) {
         break;
       }
       case 'set-client-id': {
-        await spotify.setClientId(msg.clientId);
-        connectionError = null;
-        rateLimitedUntil = 0;
-        chrome.alarms.clear(ALARM_API_RESUME);
-        if (ports.size > 0) startFastPolling();
+        if (msg.clientId !== await storage.get('client_id')) {
+          await requireAuth();
+          await spotify.setClientId(msg.clientId);
+        }
+        await clearAuthError();
         port.postMessage({ type: 'client-id-saved' });
         break;
       }
       case 'authenticate': {
         try {
-          await spotify.authenticate();
-          isAuthenticated = true;
-          connectionError = null;
-          rateLimitedUntil = 0;
-          broadcast({ type: 'auth-success' });
-          startSlowPolling();
-          if (ports.size > 0) startFastPolling();
-          await poll();
+          await clearAuthError();
+          const flow = await spotify.startAuthentication();
+          chrome.alarms.create(ALARM_AUTH, { when: flow.expiresAt + 1000 });
         } catch (err) {
           const message = err.message || 'Authentication failed';
-          const isCancel = message.includes('canceled') ||
-                           message.includes('cancelled') ||
-                           message.includes('user closed') ||
-                           message.includes('The user did not approve');
-          port.postMessage({
-            type: 'auth-error',
-            data: isCancel ? 'Auth cancelled' : message
-          });
+          await setAuthError(message);
+          port.postMessage({ type: 'auth-error', data: message });
         }
         break;
       }
+      case 'resume-polling':
+        await resumeAfterUserAction();
+        break;
       case 'play':
-        await spotify.play(msg.deviceId, msg.uris, msg.contextUri, msg.offset);
+        await spotify.play(msg.deviceId, msg.uris, msg.contextUri, msg.offset, requestSession);
         schedulePoll(300);
         break;
       case 'pause':
-        await spotify.pause();
+        await spotify.pause(requestSession);
         schedulePoll(300);
         break;
       case 'next':
@@ -365,30 +581,42 @@ async function handlePortMessage(msg, port) {
         schedulePoll(300);
         break;
       case 'shuffle':
-        await spotify.setShuffle(msg.state);
-        schedulePoll(300);
+      case 'repeat': {
+        controlRevision++;
+        pendingControls++;
+        try {
+          await enqueueControl(() => msg.action === 'shuffle'
+            ? spotify.setShuffle(msg.state, requestSession)
+            : spotify.setRepeat(msg.mode, requestSession));
+        } finally {
+          pendingControls--;
+          if (await sessionCurrent()) {
+            port.postMessage({ type: 'control-settled', action: msg.action, seq: msg.seq });
+            schedulePoll(300);
+          }
+        }
         break;
-      case 'repeat':
-        await spotify.setRepeat(msg.mode);
-        schedulePoll(300);
-        break;
+      }
       case 'transfer':
         await spotify.transferPlayback(msg.deviceId);
         schedulePoll(500);
         break;
       case 'get-devices': {
         const data = await spotify.getDevices();
+        if (!(await sessionCurrent())) return;
         const devices = (data?.devices || []).filter(d => !d.is_restricted);
         broadcast({ type: 'devices', data: data ? { ...data, devices } : { devices: [] } });
         break;
       }
       case 'get-queue': {
         const queue = await spotify.getQueue();
+        if (!(await sessionCurrent())) return;
         broadcast({ type: 'queue', data: queue });
         break;
       }
       case 'get-profile': {
         const profile = await spotify.getUserProfile();
+        if (!(await sessionCurrent())) return;
         broadcast({ type: 'profile', data: profile });
         break;
       }
@@ -397,12 +625,14 @@ async function handlePortMessage(msg, port) {
         const session = analytics.getSession();
         const streak = await analytics.getStreak();
         const peakHours = await analytics.getPeakHours();
+        if (!(await sessionCurrent())) return;
         broadcast({ type: 'analytics', data: { session, streak, peakHours } });
         break;
       }
       case 'get-history': {
         // Use cache if available and fresh (5 minutes), unless forced.
         if (!msg.force && lastHistory && Date.now() - lastHistoryTime < 300000) {
+          if (!(await sessionCurrent())) return;
           broadcast({ type: 'history', data: lastHistory });
           break;
         }
@@ -424,6 +654,7 @@ async function handlePortMessage(msg, port) {
         }
 
         const storedPeaks = await analytics.getPeakHours();
+        if (!(await sessionCurrent())) return;
 
         const history = recent?.items?.map(item => {
           const t = item.track;
@@ -446,6 +677,7 @@ async function handlePortMessage(msg, port) {
           topTracks: topTracks?.items || [],
           errors
         };
+        if (!(await sessionCurrent())) return;
         if (!errors.length) {
           lastHistory = data;
           lastHistoryTime = Date.now();
@@ -453,29 +685,36 @@ async function handlePortMessage(msg, port) {
         broadcast({ type: 'history', data });
         break;
       }
-      case 'set-sleep': {
-        if (msg.minutes > 0) {
-          chrome.alarms.create(ALARM_SLEEP, { delayInMinutes: msg.minutes });
-          const expiresAt = Date.now() + msg.minutes * 60000;
-          await storage.set('sleepTimer', expiresAt);
-          broadcast({ type: 'sleep-set', data: { expiresAt } });
-        } else {
-          chrome.alarms.clear(ALARM_SLEEP);
-          await storage.remove('sleepTimer');
-          broadcast({ type: 'sleep-cleared' });
-        }
+      case 'set-sleep':
+        await mutateSleep(async () => {
+          if (revision !== sessionRevision) return;
+          const minutes = Number(msg.minutes);
+          if (minutes > 0) {
+            const expiresAt = Date.now() + minutes * 60_000;
+            await storage.setAll({ sleepTimer: expiresAt, sleepTimerId: crypto.randomUUID() });
+            await chrome.alarms.create(ALARM_SLEEP, { when: expiresAt });
+            broadcast({ type: 'sleep-set', data: { expiresAt } });
+          } else {
+            await chrome.alarms.clear(ALARM_SLEEP);
+            await storage.remove(['sleepTimer', 'sleepTimerId']);
+            broadcast({ type: 'sleep-cleared' });
+          }
+        });
         break;
-      }
       case 'get-sleep': {
         const expiresAt = await storage.get('sleepTimer');
+        if (!(await sessionCurrent())) return;
         port.postMessage({ type: 'sleep-status', data: { expiresAt } });
         break;
       }
       case 'get-friends': {
         try {
           const friends = await getFriendsCached({ force: msg.force });
+          if (!(await sessionCurrent())) return;
           broadcast({ type: 'friends', data: { friends } });
         } catch (e) {
+          if (['AUTH_REQUIRED', 'STALE_SESSION', 'QUOTA_EXCEEDED', 'INVALID_CLIENT'].includes(e.code)) throw e;
+          if (!(await sessionCurrent())) return;
           broadcast({ type: 'friends', data: { friends: [], error: e.message } });
         }
         break;
@@ -483,6 +722,7 @@ async function handlePortMessage(msg, port) {
       case 'get-vibe-sync': {
         try {
           const friends = await getFriendsCached({ force: msg.force });
+          if (!(await sessionCurrent())) return;
           const myTrack = lastState?.item;
           const myEnergy = myTrack ? analytics.energyProxy(myTrack) : null;
           const myArtist = myTrack?.artists?.[0]?.name?.toLowerCase() || '';
@@ -494,11 +734,15 @@ async function handlePortMessage(msg, port) {
 
           const trackMap = new Map();
           if (trackIds.length) {
-            const data = await spotify.getTracks(trackIds).catch(() => null);
+            const data = await spotify.getTracks(trackIds, requestSession).catch(error => {
+              if (['AUTH_REQUIRED', 'STALE_SESSION', 'QUOTA_EXCEEDED', 'INVALID_CLIENT'].includes(error.code)) throw error;
+              return null;
+            });
             data?.tracks?.forEach((track, i) => {
               if (track) trackMap.set(trackIds[i], track);
             });
           }
+          if (!(await sessionCurrent())) return;
 
           const results = friends.map(f => {
             const tid = f.track.uri?.split(':').pop();
@@ -519,12 +763,15 @@ async function handlePortMessage(msg, port) {
             } 
           });
         } catch (e) {
+          if (['AUTH_REQUIRED', 'STALE_SESSION', 'QUOTA_EXCEEDED', 'INVALID_CLIENT'].includes(e.code)) throw e;
+          if (!(await sessionCurrent())) return;
           broadcast({ type: 'vibe-sync', data: { myEnergy: null, friends: [], error: e.message } });
         }
         break;
       }
       case 'get-music-memory': {
         const mem = await analytics.getMusicMemory();
+        if (!(await sessionCurrent())) return;
         broadcast({ type: 'music-memory', data: mem });
         break;
       }
@@ -539,6 +786,7 @@ async function handlePortMessage(msg, port) {
       }
       case 'check-saved': {
         const result = await spotify.checkSavedTracks([msg.trackId]);
+        if (!(await sessionCurrent())) return;
         broadcast({ type: 'saved-status', data: { trackId: msg.trackId, saved: result?.[0] || false } });
         break;
       }
@@ -548,11 +796,13 @@ async function handlePortMessage(msg, port) {
         } else {
           await spotify.saveTrack(msg.trackId);
         }
+        if (!(await sessionCurrent())) return;
         broadcast({ type: 'saved-status', data: { trackId: msg.trackId, saved: !msg.saved, toggled: true } });
         break;
       }
       case 'get-playlists': {
         const playlists = await spotify.getUserPlaylists(msg.limit || 50);
+        if (!(await sessionCurrent())) return;
         // Store for new connections
         lastPlaylists = playlists;
         // Use broadcast to ensure popup receives it even if port reconnects
@@ -560,7 +810,7 @@ async function handlePortMessage(msg, port) {
         break;
       }
       case 'play-playlist': {
-        await spotify.play(msg.deviceId, undefined, msg.contextUri);
+        await spotify.play(msg.deviceId, undefined, msg.contextUri, undefined, requestSession);
         schedulePoll(300);
         break;
       }
@@ -573,6 +823,7 @@ async function handlePortMessage(msg, port) {
           spotify.getTopArtists(range, 20).catch(collectApiError(errors, 'Top Artists')),
           spotify.getTopTracks(range, 20).catch(collectApiError(errors, 'Top Tracks'))
         ]);
+        if (!(await sessionCurrent())) return;
         port.postMessage({
           type: 'top-items',
           data: { range, topArtists: artists?.items || [], topTracks: tracks?.items || [], errors }
@@ -581,6 +832,7 @@ async function handlePortMessage(msg, port) {
       }
       case 'get-playlist-tracks': {
         const items = await spotify.getPlaylistItems(msg.playlistId, msg.limit);
+        if (!(await sessionCurrent())) return;
         port.postMessage({
           type: 'playlist-tracks',
           data: { playlistId: msg.playlistId, contextUri: msg.contextUri, items }
@@ -599,41 +851,45 @@ async function handlePortMessage(msg, port) {
       }
       case 'add-to-queue': {
         await spotify.addToQueue(msg.uri, msg.deviceId);
+        if (!(await sessionCurrent())) return;
         port.postMessage({ type: 'queue-added', data: { uri: msg.uri } });
         schedulePoll(300);
         break;
       }
       case 'search': {
         const results = await spotify.search(msg.query, msg.types, msg.limit);
+        if (!(await sessionCurrent())) return;
         port.postMessage({ type: 'search-results', data: results, seq: msg.seq });
         break;
       }
       case 'get-liked-songs': {
         const liked = await spotify.getLikedSongs(msg.limit || 50, msg.offset || 0);
+        if (!(await sessionCurrent())) return;
         broadcast({ type: 'liked-songs', data: liked });
         break;
       }
       case 'clear-analytics':
         await analytics.clearAnalytics();
         await notifs.resetSession();
+        if (revision !== sessionRevision) return;
         lastHistory = null;
         lastHistoryTime = 0;
         broadcast({ type: 'analytics-cleared' });
         break;
       case 'logout':
-        await analytics.flush();
-        await spotify.logout();
-        await analytics.resetSession();
-        analytics.invalidateCaches();
-        await notifs.resetSession();
-        clearWorkerCaches();
         await requireAuth();
         break;
     }
   } catch (err) {
+    if (revision !== sessionRevision || err.code === 'STALE_SESSION') return;
     if (err.code === 'AUTH_REQUIRED') {
-      await requireAuth(err);
+      await requireAuth(err, requestSession);
       return;
+    }
+    if (!(await sessionCurrent())) return;
+    if (err.code === 'QUOTA_EXCEEDED') {
+      await pausePollingForQuota();
+      connectionError = err.message;
     }
     if (err.code === 'INVALID_CLIENT') {
       connectionError = err.message;
@@ -669,13 +925,15 @@ async function handlePortMessage(msg, port) {
 
 chrome.commands.onCommand.addListener(async command => {
   try {
+    const sessionId = await spotify.getSessionId();
+    if (!sessionId) return;
     switch (command) {
       case 'toggle-playback': {
-        const fresh = await spotify.getPlayerState();
+        const fresh = await spotify.getPlayerState(sessionId);
         if (fresh?.is_playing) {
-          await spotify.pause();
+          await spotify.pause(sessionId);
         } else {
-          await spotify.play();
+          await spotify.play(undefined, undefined, undefined, undefined, sessionId);
         }
         schedulePoll(300);
         break;
@@ -690,6 +948,16 @@ chrome.commands.onCommand.addListener(async command => {
         break;
     }
   } catch {}
+});
+
+// Registered synchronously at module load so Chrome can wake a suspended
+// service worker for OAuth redirects and cancel the pending flow if the tab
+// is closed.
+chrome.webNavigation.onBeforeNavigate.addListener(details => {
+  handleAuthNavigation(details).catch(console.error);
+}, { url: [{ urlPrefix: spotify.getRedirectURL() }] });
+chrome.tabs.onRemoved.addListener(tabId => {
+  handleAuthTabRemoved(tabId).catch(() => {});
 });
 
 // --- Startup ---
