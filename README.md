@@ -26,10 +26,10 @@ ShardTune is a lightweight browser popup for Spotify playback and device switchi
 
 - **Playback**: now playing, progress, play/pause, skip, repeat, shuffle, and volume when the device supports it.
 - **Queue and search**: inspect the queue, search tracks or artists, add tracks to the queue, and save tracks to your library.
-- **Playlists**: browse available playlist items or play a playlist in context. Some playlists may not expose their items through the API.
+- **Playlists**: browse available playlist items or play a playlist in context. Accessible playlists you follow can be browsed even if you do not own them. Some playlists, including Spotify editorial playlists, may not expose their items through the API.
 - **Devices**: switch playback between available Spotify Connect devices.
 - **Sleep timer**: pause playback after a preset or custom interval.
-- **Themes**: Default, Editorial Light, Editorial Dark, and Terminal.
+- **Themes**: Default, Editorial Light, Editorial Dark, Terminal, Signal Deck, Record Sleeve, and Night Drive. Change them in Settings → Appearance. The selection is saved locally.
 
 ### Keyboard Shortcuts
 
@@ -89,6 +89,7 @@ popup  <──messages──>  MV3 service worker  <──Web API──>  Spotif
 ```
 
 - **Sign-in**: OAuth 2.0 Authorization Code with PKCE and a loopback redirect. Credentials are stored by the extension on this browser profile.
+- **Spotify Personal**: the player and playlist item reads request both tracks and episodes. Standalone playback commands accept tracks; standalone episodes link to Spotify. See the [December 2026 Web API changelog](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026).
 - **Playback refresh**: the popup follows playback while it is open. Keyboard shortcuts and the sleep timer can still act when it is closed.
 - **Privacy**: the extension sends authorization and playback requests to Spotify, and may check GitHub for updates. There is no ShardTune telemetry backend. The retired Friend Activity and derived listening analytics no longer run; updating does not automatically erase previously saved local data.
 

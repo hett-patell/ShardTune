@@ -79,12 +79,16 @@ class SimulatedPopup(checks.Popup):
     def setUp(self):
         self.errors = []
         self.page.rpc('boot', root=os.environ.get('SHARDTUNE_EXTENSION', str(checks.ROOT)), fixture=checks.FIXTURE)
-        self.page.wait_for_function('window.ports.length > 0')
+        self.wait_until('window.ports.length > 0')
 
     def tearDown(self):
         errors = self.page.rpc('errors')
         self.page.rpc('dispose')
         self.assertEqual(errors, [])
+
+    @unittest.skip('browser navigation required to reopen the popup against persistent storage')
+    def test_new_popup_restores_appearance_and_defaults_on_unknown_or_missing_value(self):
+        pass
 
     @unittest.skip('real browser required for image decoding, layout and screenshots')
     def test_home_preview_all_controls_fit_and_no_page_errors(self):

@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ShardTune · Playback controller</title>
   <link rel="stylesheet" href="popup.css">
+  <link rel="stylesheet" href="themes/signal-deck.css">
+  <link rel="stylesheet" href="themes/record-sleeve.css">
+  <link rel="stylesheet" href="themes/night-drive.css">
   <script type="module" src="popup.js"></script>
 </head>
 <body>
@@ -131,7 +134,13 @@
       </section>
       <section id="settings-panel" hidden>
         <div class="setting"><h3>Appearance</h3><div class="themes" role="group" aria-label="Color theme">
-          <button id="theme-default" data-theme-value="default" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Default</button><button id="theme-editorial-light" data-theme-value="editorial-light" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Editorial Light</button><button id="theme-editorial-dark" data-theme-value="editorial-dark" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Editorial Dark</button><button id="theme-terminal" data-theme-value="terminal" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Terminal</button>
+          <button type="button" id="theme-default" data-theme-value="default" aria-pressed="true"><i class="swatch" aria-hidden="true"></i>Default</button>
+          <button type="button" id="theme-editorial-light" data-theme-value="editorial-light" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Editorial Light</button>
+          <button type="button" id="theme-editorial-dark" data-theme-value="editorial-dark" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Editorial Dark</button>
+          <button type="button" id="theme-terminal" data-theme-value="terminal" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Terminal</button>
+          <button type="button" id="theme-signal-deck" data-theme-value="signal-deck" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Signal Deck</button>
+          <button type="button" id="theme-record-sleeve" data-theme-value="record-sleeve" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Record Sleeve</button>
+          <button type="button" id="theme-night-drive" data-theme-value="night-drive" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Night Drive</button>
         </div></div>
         <div class="setting"><h3>Connection</h3>
           <form id="settings-client"><label for="s-client-id">New Spotify Client ID</label><div class="input-row"><input id="s-client-id" type="text" spellcheck="false" autocomplete="off" required><button id="s-save-id" class="pill">Save</button></div></form>

@@ -1,7 +1,8 @@
 """Offline, end-to-end test of an unpacked MV3 extension (real worker, ports, storage, alarms and popup).
 
 CHROMIUM=/path/to/chrome python tests/extension_smoke.py
-Use Chromium or Chrome for Testing (not branded Google Chrome). Requires Python Playwright.
+Use full Chromium or Chrome for Testing (not chrome-headless-shell or branded Google Chrome).
+Requires Python Playwright.
 Optionally set SHARDTUNE_EXTENSION to the extracted runtime package to test that instead.
 Only outbound Spotify HTTP responses/album art and the authorization page are substituted.
 There are no real credentials; the throwaway browser also blocks DNS and uses a dead proxy.
@@ -16,7 +17,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect, sync_playwright
 
 ROOT = Path(os.environ.get('SHARDTUNE_EXTENSION', Path(__file__).resolve().parents[1])).resolve()
 CLIENT = '0123456789abcdeffedcba9876543210'
@@ -24,6 +25,10 @@ REDIRECT = 'http://127.0.0.1:43827/spotify/callback'
 LEGACY = {'peakHours': [7, 2], 'musicMemory': {'saved': True}, 'streak': {'count': 8}}
 ART = 'https://i.scdn.co/image/shardtune-offline-fixture'
 IMAGE = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="#186457"/></svg>'
+THEME_CHOICES = (
+    ('default', 'Default'), ('editorial-light', 'Editorial Light'), ('editorial-dark', 'Editorial Dark'),
+    ('terminal', 'Terminal'), ('signal-deck', 'Signal Deck'), ('record-sleeve', 'Record Sleeve'), ('night-drive', 'Night Drive'),
+)
 
 # No production code imports this test. Replace the worker's network boundary, not its
 # Chrome APIs: auth code exchange, redirects, message routing, and actual UI must all work.
@@ -102,17 +107,24 @@ def run():
                 return route.abort('blockedbyclient')
             ctx.route(re.compile(r'^https?://'), route_http)
             workers = [w for w in ctx.service_workers if w.url.startswith('chrome-extension://')]
-            worker = workers[0] if workers else ctx.wait_for_event('serviceworker', timeout=12_000)
+            try:
+                worker = workers[0] if workers else ctx.wait_for_event('serviceworker', timeout=12_000)
+            except PlaywrightTimeoutError as exc:
+                raise RuntimeError('No unpacked MV3 service worker started. Use full Chromium or Chrome for '
+                                   'Testing, not chrome-headless-shell; also check manifest/worker startup errors.') from exc
             assert worker.evaluate("chrome.runtime.getManifest().name") == 'ShardTune'
             popup_url = worker.evaluate("chrome.runtime.getURL(chrome.runtime.getManifest().action.default_popup)")
             worker.evaluate(MOCK_HTTP, ART)
             worker.evaluate('(s) => chrome.storage.local.set(s)', LEGACY)
             ctx.add_init_script("""globalThis.cspReports=[]; addEventListener('securitypolicyviolation',
                 e=>globalThis.cspReports.push(e.violatedDirective+': '+e.blockedURI));""")
-            page = ctx.new_page()
-            page.on('pageerror', lambda exc: js_errors.append(str(exc)))
-            page.on('console', lambda msg: console_errors.append(msg.text) if msg.type == 'error' else None)
-            page.goto(popup_url)
+            def open_popup():
+                tab = ctx.new_page()
+                tab.on('pageerror', lambda exc: js_errors.append(str(exc)))
+                tab.on('console', lambda msg: console_errors.append(msg.text) if msg.type == 'error' else None)
+                tab.goto(popup_url)
+                return tab
+            page = open_popup()
             expect(page.locator('#auth-screen')).to_be_visible()
             assert worker.evaluate('fixture.calls') == [], 'signed-out launch made a request'
             page.locator('#client-id-input').fill(CLIENT)
@@ -140,7 +152,7 @@ def run():
 
             page.locator('#device-trigger').click()
             page.locator('#device-dropdown').get_by_text('Fixture headphones',exact=True).click()
-            page.wait_for_function("document.body.innerText.includes('Fixture headphones')")
+            expect(page.locator('#device-label')).to_have_text('Fixture headphones')
             page.locator('#play-btn').click()
             expect(page.locator('#play-btn')).to_have_accessible_name(re.compile(r'^Play$',re.I))
             calls = worker.evaluate('fixture.calls')
@@ -149,16 +161,29 @@ def run():
             page.locator('#search-input').fill('radio')
             expect(page.locator('#search-results')).to_contain_text('Packet Radio')
             page.keyboard.press('Escape')
-            page.locator('#settings-btn').click()
-            page.locator('#theme-terminal').click()
-            expect(page.locator('html')).to_have_attribute('data-theme','terminal')
-            page.locator('#settings-back').click()
-            assert worker.evaluate("(async()=> (await chrome.storage.local.get('theme')).theme)()") == 'terminal'
+            # Use a fresh extension document for each round trip, not a DOM kept alive in Settings.
+            for key, name in THEME_CHOICES:
+                page.locator('#settings-btn').click()
+                picker = page.get_by_role('group', name='Color theme')
+                expect(picker.get_by_role('button')).to_have_count(len(THEME_CHOICES))
+                choice = picker.get_by_role('button', name=name, exact=True)
+                choice.click()
+                expect(choice).to_have_attribute('aria-pressed', 'true')
+                expect(page.locator('html')).to_have_attribute('data-theme', key)
+                assert page.evaluate('globalThis.cspReports') == []
+                page.close()
+                page = open_popup()
+                expect(page.locator('html')).to_have_attribute('data-theme', key)
+                # The picker is closed but its state must already be restored from the profile.
+                selected = page.locator('[data-theme-value][aria-pressed="true"]')
+                expect(selected).to_have_count(1)
+                expect(selected).to_have_attribute('data-theme-value', key)
+                assert worker.evaluate("chrome.storage.local.get('theme').then(x=>x.theme)") == key
             page.locator('#sleep-btn').click()
             page.locator('#sleep-dropdown [data-minutes="15"]').click()
             expect(page.locator('#sleep-countdown')).not_to_have_text('')
             assert worker.evaluate("(async()=>!!(await chrome.alarms.get('shardtune-sleep')))()")
-            print('PASS device transfer, pause, search, theme persistence and real sleep alarm')
+            print('PASS device transfer, pause, search, all seven themes across popup closure and real sleep alarm')
 
             assert worker.evaluate('(keys)=>chrome.storage.local.get(keys)', list(LEGACY)) == LEGACY
             assert not unexpected and not worker.evaluate('fixture.unexpected'), (unexpected,worker.evaluate('fixture.unexpected'))

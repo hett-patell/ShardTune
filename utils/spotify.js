@@ -10,6 +10,8 @@ const SCOPES = [
 const TOKEN_ENDPOINT = 'https://accounts.spotify.com/api/token';
 const AUTH_ENDPOINT = 'https://accounts.spotify.com/authorize';
 const API_BASE = 'https://api.spotify.com/v1';
+// Playback and playlist reads default to tracks unless episodes are requested.
+const ITEM_TYPES = 'track,episode';
 const REDIRECT_URI = 'http://127.0.0.1:43827/spotify/callback';
 const TOKEN_KEYS = ['access_token', 'refresh_token', 'expires_at'];
 const GRANT_KEYS = [...TOKEN_KEYS, 'pkce_state', 'pkce_verifier'];
@@ -168,7 +170,7 @@ export const getRateLimitRemaining = () => http.remaining();
 export const isRateLimited = () => http.remaining() > 0;
 
 export async function getPlayerState({ signal } = {}) {
-  const state = await apiFetch('/me/player', { signal });
+  const state = await apiFetch('/me/player?' + new URLSearchParams({ additional_types: ITEM_TYPES }), { signal });
   if (state !== null && typeof state.is_playing !== 'boolean') throw badResponse(200);
   return state;
 }
@@ -179,13 +181,20 @@ export const getUserProfile = ({ signal } = {}) => apiFetch('/me', { signal });
 function jsonWrite(method, body) {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
-export function play(deviceId, uris, contextUri, offset) {
+export async function play(deviceId, uris, contextUri, offset) {
   const params = deviceId ? '?' + new URLSearchParams({ device_id: deviceId }) : '';
   let body;
   if (contextUri) {
     body = { context_uri: contextUri };
     if (offset != null) body.offset = offset;
-  } else if (uris?.length) body = { uris };
+  } else if (uris != null) {
+    // Start/Resume accepts standalone track URIs only; episodes may be
+    // selected using an offset in a playlist context, above.
+    if (!Array.isArray(uris) || !uris.length || uris.some(uri => typeof uri !== 'string' || !/^spotify:track:[A-Za-z0-9]+$/.test(uri))) {
+      throw invalid('Select a Spotify track for standalone playback.');
+    }
+    body = { uris };
+  }
   return apiFetch('/me/player/play' + params, body ? jsonWrite('PUT', body) : { method: 'PUT' });
 }
 export const pause = () => apiFetch('/me/player/pause', { method: 'PUT' });
@@ -234,5 +243,6 @@ export function getUserPlaylists(limit = 50, { signal } = {}) {
   return apiFetch('/me/playlists?limit=' + boundedLimit(limit, 50), { signal });
 }
 export function getPlaylistItems(id, limit = 100, { signal } = {}) {
-  return apiFetch('/playlists/' + encodeURIComponent(id) + '/items?limit=' + boundedLimit(limit, 100), { signal });
+  const params = new URLSearchParams({ limit: boundedLimit(limit, 100), additional_types: ITEM_TYPES });
+  return apiFetch('/playlists/' + encodeURIComponent(id) + '/items?' + params, { signal });
 }

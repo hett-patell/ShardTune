@@ -5,7 +5,7 @@ const SPOTIFY = 'https://open.spotify.com/';
 const REDIRECT = 'http://127.0.0.1:43827/spotify/callback';
 const sheet = $('sheet');
 const panels = ['search', 'devices', 'playlists', 'playlist', 'sleep', 'settings'];
-const themes = ['default', 'editorial-light', 'editorial-dark', 'terminal'];
+const themeButtons = Array.from(document.querySelectorAll('.themes [data-theme-value]'));
 const state = {
   screen: 'loading', panel: null, authenticated: false, playback: null, verified: false,
   observedAt: 0, progressBase: 0, queueKey: null, currentSaved: null, savedKey: null,
@@ -247,12 +247,14 @@ sheet.addEventListener('cancel',goBack);
 sheet.addEventListener('keydown',e=>{if(e.key==='Escape') goBack(e);});
 
 function applyTheme(value) {
-  const theme = themes.includes(value) ? value : 'default'; document.documentElement.dataset.theme = theme;
-  for (const button of document.querySelectorAll('[data-theme-value]')) button.setAttribute('aria-pressed',String(button.dataset.themeValue === theme));
+  const theme = themeButtons.some(button => button.dataset.themeValue === value) ? value : 'default';
+  document.documentElement.dataset.theme = theme;
+  for (const button of themeButtons) button.setAttribute('aria-pressed', String(button.dataset.themeValue === theme));
 }
-chrome.storage.local.get('theme', r => applyTheme(r.theme));
-for (const button of document.querySelectorAll('[data-theme-value]')) button.addEventListener('click', () => {
-  applyTheme(button.dataset.themeValue); chrome.storage.local.set({theme:button.dataset.themeValue});
+chrome.storage.local.get('theme', prefs => applyTheme(prefs?.theme));
+for (const button of themeButtons) button.addEventListener('click', () => {
+  applyTheme(button.dataset.themeValue);
+  chrome.storage.local.set({theme:button.dataset.themeValue});
 });
 text('s-about-ver','v'+chrome.runtime.getManifest().version);
 $('settings-btn').addEventListener('click', () => {
@@ -443,16 +445,24 @@ function itemRow(item, {index, subtitle, onPlay, onQueue, onBrowse} = {}) {
     path.setAttribute('href','ui.svg#'+glyph); svg.append(path); btn.append(svg);
     btn.addEventListener('click',()=>run(btn)); row.append(btn);
   }
-  if(onPlay && safePlay(item)) action('Play','play',onPlay);
+  if(onPlay) action('Play','play',onPlay);
   if(onQueue && safePlay(item)) action('Queue','plus',onQueue);
   if(onBrowse) action('Browse','list',onBrowse);
   return row;
 }
-function playItem(item, contextUri) {
-  if(!safePlay(item)) return;
-  const fields=contextUri ? {contextUri,offset:{uri:item.uri}} :
-    item.type==='artist' ? {contextUri:item.uri} : {uris:[item.uri]};
-  if(send('play',fields) && sheet.open) closeSheet();
+// Spotify accepts only track URIs in a standalone play list. Episodes keep
+// their source link, or can start at their offset inside a known playlist.
+function playAction(item, contextUri) {
+  if(!safePlay(item)) return null;
+  let fields;
+  if(contextUri && /^spotify:playlist:[a-zA-Z0-9]+$/.test(contextUri) && /^spotify:(track|episode):/.test(item.uri)) {
+    fields = {contextUri, offset:{uri:item.uri}};
+  } else if(!contextUri && item.uri.startsWith('spotify:track:')) {
+    fields = {uris:[item.uri]};
+  } else if(!contextUri && item.uri.startsWith('spotify:artist:')) {
+    fields = {contextUri:item.uri};
+  } else return null;
+  return () => { if(send('play',fields) && sheet.open) closeSheet(); };
 }
 function renderQueue(data) {
   const queue=data?.queue;
@@ -460,7 +470,7 @@ function renderQueue(data) {
   const list=$('queue-list'); list.replaceChildren();
   if(!queue.length) { empty('queue-list','Your queue is empty.'); show('queue-note',false); return; }
   queue.slice(0,3).forEach((item,index)=>{
-    if(item) list.append(itemRow(item,{index,onPlay:()=>playItem(item)}));
+    if(item) list.append(itemRow(item,{index,onPlay:playAction(item)}));
     else list.append(element('p','empty','Unavailable queue item'));
   });
   const note=!state.verified ? 'Last confirmed queue. Playback could not be refreshed.' : state.playback?.shuffle_state ? 'Shuffle is on. The order shown by Spotify may change.' : '';
@@ -493,9 +503,9 @@ function renderSearch(data) {
   if(!Array.isArray(tracks) && !Array.isArray(artists)) { empty('search-results','Search results are unavailable.'); return; }
   list.replaceChildren();
   for(const item of (tracks||[]).filter(Boolean).slice(0,5)) list.append(itemRow(item,{
-    onPlay:()=>playItem(item), onQueue:()=>send('add-to-queue',{uri:item.uri})
+    onPlay:playAction(item), onQueue:()=>send('add-to-queue',{uri:item.uri})
   }));
-  for(const item of (artists||[]).filter(Boolean).slice(0,5)) list.append(itemRow(item,{subtitle:'Artist',onPlay:()=>playItem(item)}));
+  for(const item of (artists||[]).filter(Boolean).slice(0,5)) list.append(itemRow(item,{subtitle:'Artist',onPlay:playAction(item)}));
   if(!list.childElementCount) empty('search-results','No matching tracks or artists.');
 }
 
@@ -556,7 +566,7 @@ function renderItems(msg) {
   if(!entries.length) { empty('playlist-items',data.items.total>0?'Playlist items are unavailable.':'This playlist is empty.'); return; }
   entries.slice(0,20).forEach((entry,index)=>{
     const item=entry?.item ?? entry?.track;
-    list.append(item ? itemRow(item,{index,onPlay:()=>playItem(item,p.uri)}) : element('p','empty','Unavailable playlist item'));
+    list.append(item ? itemRow(item,{index,onPlay:playAction(item,p.uri)}) : element('p','empty','Unavailable playlist item'));
   });
 }
 

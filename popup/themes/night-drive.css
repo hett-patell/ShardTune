@@ -1,0 +1,134 @@
+/* Night Drive — a midnight listening room, cut like a single on vinyl. */
+:root[data-theme="night-drive"] {
+  color-scheme:dark;
+  --bg:#1a161e; --surface:#25202b; --inset:#120f16; --line:#413647;
+  --ink:#f5eff7; --muted:#c4b6c9; --dim:#b3a1b8; --accent:#d0b2fc;
+  --on-accent:#24172e; --wash:#36293d; --warn:#f8cd96;
+  --rose:#f1adc3; --rule:#382e3d; --rail-night:#63546a;
+  --font:system-ui,-apple-system,"Segoe UI",sans-serif;
+  --display:Georgia,"Iowan Old Style",Cambria,"Times New Roman",serif;
+  --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+  --radius:7px;
+}
+:root[data-theme="night-drive"] #sheet::backdrop { background:#100c15ba; }
+:root[data-theme="night-drive"] .app-bar, :root[data-theme="night-drive"] .sheet-bar {
+  border-color:var(--rule); background:var(--bg); min-height:51px;
+}
+:root[data-theme="night-drive"] .app-bar { padding-block:8px; position:relative; }
+:root[data-theme="night-drive"] .app-bar::before {
+  content:""; position:absolute; inset:0 auto auto 19px; width:32px; height:2px;
+  background:var(--rose); pointer-events:none;
+}
+:root[data-theme="night-drive"] .brand { font:650 15px/1.2 var(--font); letter-spacing:-.035em; gap:8px; }
+:root[data-theme="night-drive"] .brand .icon { width:22px; height:22px; color:var(--rose); }
+:root[data-theme="night-drive"] .bar-tools { gap:5px; }
+:root[data-theme="night-drive"] .pill, :root[data-theme="night-drive"] .themes button, :root[data-theme="night-drive"] .code {
+  color:var(--ink); background:var(--surface); border-color:var(--line);
+}
+:root[data-theme="night-drive"] #search-btn {
+  border-radius:30px; color:var(--muted); background:transparent; font-size:11.5px;
+}
+:root[data-theme="night-drive"] .icon-btn, :root[data-theme="night-drive"] .text-btn { color:var(--muted); }
+:root[data-theme="night-drive"] .icon-btn:hover:not(:disabled), :root[data-theme="night-drive"] .text-btn:hover:not(:disabled),
+:root[data-theme="night-drive"] .pill:hover:not(:disabled), :root[data-theme="night-drive"] .themes button:hover:not(:disabled),
+:root[data-theme="night-drive"] .device:hover:not(:disabled), :root[data-theme="night-drive"] .source:hover {
+  color:var(--ink); background-color:var(--wash);
+}
+:root[data-theme="night-drive"] .player { padding:17px 18px 13px; }
+:root[data-theme="night-drive"] .hero { grid-template-columns:112px minmax(0,1fr); column-gap:15px; }
+:root[data-theme="night-drive"] .art-frame {
+  position:relative; isolation:isolate; width:92px; height:92px; border-radius:3px;
+  background:transparent; box-shadow:none;
+}
+/* The jacket remains unaltered; only the sliver to its right is the record. */
+:root[data-theme="night-drive"] .art-frame::before {
+  content:""; position:absolute; z-index:-1; pointer-events:none; top:3px; left:24px;
+  width:86px; height:86px; border-radius:50%; border:1px solid #876d8e;
+  background:repeating-radial-gradient(circle at center,#342c3b 0 2px,#554658 2px 3px,#2b2430 3px 5px);
+}
+:root[data-theme="night-drive"] #art-placeholder {
+  width:100%; height:100%; border-radius:3px;
+  display:grid; place-items:center; background:var(--surface); border:1px solid var(--line);
+}
+:root[data-theme="night-drive"] #album-art { border-radius:0; }
+:root[data-theme="night-drive"] .eyebrow {
+  font:650 9.5px/1.45 var(--mono); letter-spacing:.14em; color:var(--dim);
+}
+:root[data-theme="night-drive"] #playback-status { gap:7px; }
+:root[data-theme="night-drive"] #playback-status[data-playing="true"] { color:var(--rose); }
+:root[data-theme="night-drive"] #playback-status[data-playing="true"]::before { background:var(--rose); }
+:root[data-theme="night-drive"] #playback-status::before { width:5px; height:5px; }
+:root[data-theme="night-drive"] .meta h1 {
+  font:italic 500 29px/1.02 var(--display); letter-spacing:-.043em;
+  margin:5px 0; color:var(--ink); text-wrap:balance;
+}
+:root[data-theme="night-drive"] #track-sub { font-size:12px; font-weight:580; color:#e5d9e8; }
+:root[data-theme="night-drive"] #album-name { font-size:11px; color:var(--dim); margin-top:1px; }
+:root[data-theme="night-drive"] .timeline { margin-top:10px; }
+:root[data-theme="night-drive"] input[type="range"] { --rail:var(--rail-night); }
+:root[data-theme="night-drive"] input[type="range"]::-webkit-slider-runnable-track {
+  height:3px; border-radius:2px;
+  background:linear-gradient(to right,var(--accent) 0 var(--fill),var(--rail) var(--fill) 100%);
+}
+:root[data-theme="night-drive"] input[type="range"]::-webkit-slider-thumb { background:var(--accent); }
+:root[data-theme="night-drive"] .times { color:var(--dim); letter-spacing:.04em; }
+:root[data-theme="night-drive"] .transport {
+  gap:13px; margin:2px 0 10px; min-height:53px;
+}
+:root[data-theme="night-drive"] .skip { color:var(--ink); }
+:root[data-theme="night-drive"] .transport .icon-btn { border-radius:50%; }
+:root[data-theme="night-drive"] .round-play, :root[data-theme="night-drive"] .primary {
+  background:var(--accent); color:var(--on-accent);
+}
+:root[data-theme="night-drive"] .round-play {
+  width:43px; height:43px; border:0;
+  box-shadow:0 0 0 3px var(--bg),0 0 0 4px #685473;
+}
+:root[data-theme="night-drive"] .round-play .icon { width:21px; height:21px; }
+:root[data-theme="night-drive"] .round-play:hover:not(:disabled) {
+  background:#dfcaff; color:var(--on-accent);
+  box-shadow:0 0 0 3px var(--bg),0 0 0 4px var(--accent);
+}
+:root[data-theme="night-drive"] .primary:hover:not(:disabled) { background:#dfcaff; color:var(--on-accent); }
+:root[data-theme="night-drive"] [aria-pressed="true"]:not([data-theme-value]) {
+  color:var(--rose); background:var(--wash);
+}
+:root[data-theme="night-drive"] .output-row { gap:13px; }
+:root[data-theme="night-drive"] .device {
+  min-height:32px; background:var(--surface); border:1px solid var(--line); border-radius:20px;
+  padding:5px 10px; font-size:11.5px;
+}
+:root[data-theme="night-drive"] .device .icon:first-child { color:var(--rose); width:16px; height:16px; }
+:root[data-theme="night-drive"] .volume { padding-right:1px; color:var(--dim); }
+:root[data-theme="night-drive"] .queue { padding:12px 18px 7px; border-color:var(--rule); background:var(--bg); }
+:root[data-theme="night-drive"] .section-head { margin-bottom:4px; }
+:root[data-theme="night-drive"] .section-head .eyebrow { color:var(--rose); }
+:root[data-theme="night-drive"] #queue-label, :root[data-theme="night-drive"] #sheet-title {
+  font:500 23px/1.12 var(--display); letter-spacing:-.045em;
+}
+:root[data-theme="night-drive"] .row { border-color:var(--rule); min-height:41px; }
+:root[data-theme="night-drive"] .row-num { min-width:17px; color:var(--dim); }
+:root[data-theme="night-drive"] .row-name { color:var(--ink); font-weight:570; }
+:root[data-theme="night-drive"] .row-sub, :root[data-theme="night-drive"] .row-time { color:var(--dim); }
+:root[data-theme="night-drive"] .footer { min-height:45px; border-color:var(--line); background:#17131b; }
+:root[data-theme="night-drive"] .setting h3 { font:500 18px/1.22 var(--display); letter-spacing:-.025em; }
+:root[data-theme="night-drive"] .setting + .setting { border-color:var(--rule); }
+:root[data-theme="night-drive"] .themes button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
+:root[data-theme="night-drive"] .sheet-body .hint { color:var(--muted); }
+:root[data-theme="night-drive"] kbd {
+  font:10.5px/1.5 var(--mono); padding:1px 5px; border:1px solid var(--line);
+  border-radius:3px; background:var(--surface); color:var(--muted);
+}
+:root[data-theme="night-drive"] #sleep-countdown:not(:empty) { color:var(--rose); }
+:root[data-theme="night-drive"] :is(button,input,a):focus-visible {
+  outline:2px solid var(--accent); outline-offset:3px;
+}
+:root[data-theme="night-drive"] button:disabled { opacity:.48; }
+@media (max-width:355px) {
+  :root[data-theme="night-drive"] .hero { grid-template-columns:90px minmax(0,1fr); column-gap:10px; }
+  :root[data-theme="night-drive"] .art-frame { width:74px; height:74px; }
+  :root[data-theme="night-drive"] .art-frame::before { width:68px; height:68px; left:20px; }
+  :root[data-theme="night-drive"] .meta h1 { font-size:25px; }
+  :root[data-theme="night-drive"] .player, :root[data-theme="night-drive"] .queue { padding-left:12px; padding-right:12px; }
+  :root[data-theme="night-drive"] .transport { gap:8px; }
+}

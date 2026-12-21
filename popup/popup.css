@@ -134,11 +134,16 @@ dialog::backdrop {background:var(--bg)}
 .input-row input {flex:1}
 .themes,.presets {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 .themes button {display:flex;align-items:center;gap:8px;text-align:left;padding:9px 8px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);font-size:12px}
+/* A second, non-color cue for the current choice; the button exposes the state to AT. */
 .themes button[aria-pressed="true"] {border-color:var(--accent)}
+.themes button[aria-pressed="true"]::after {content:"";flex:none;width:5px;height:9px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);margin-inline-start:auto;margin-inline-end:3px}
 .swatch {width:15px;height:15px;flex:none;background:linear-gradient(115deg,#172219 50%,#b4e9a4 50%);border:1px solid var(--line);border-radius:3px}
 #theme-editorial-light .swatch {background:linear-gradient(115deg,#f5f0e7 50%,#5f483c 50%)}
 #theme-editorial-dark .swatch {background:linear-gradient(115deg,#1a1613 50%,#e0b49a 50%)}
 #theme-terminal .swatch {background:linear-gradient(115deg,#111214 50%,#e5e3d9 50%)}
+#theme-signal-deck .swatch {background:linear-gradient(115deg,#202728 50%,#e3f465 50%)}
+#theme-record-sleeve .swatch {background:linear-gradient(115deg,#f8efdc 50%,#9f3020 50%)}
+#theme-night-drive .swatch {background:linear-gradient(115deg,#1a161e 50%,#d0b2fc 50%)}
 .code {display:block;width:100%;text-align:left;padding:8px;background:var(--inset);border:1px solid var(--line);border-radius:var(--radius);font:11px var(--mono);overflow-wrap:anywhere}
 #sleep-status {margin:14px 0 8px;color:var(--ink)}
 #sleep-custom {margin:18px 0 8px}

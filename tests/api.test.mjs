@@ -245,6 +245,38 @@ test('search bounds and encodes real query, results per type, and page within Pe
   assert.equal(calls.length, 2, 'invalid input should spend no quota');
 });
 
+for (const [name, path, read, body] of [
+  ['playback', '/v1/me/player', api => api.getPlayerState(), {is_playing:true, item:{type:'episode'}}],
+  ['playlist items', '/v1/playlists/mixed/items', api => api.getPlaylistItems('mixed', 20), {items:[{item:{type:'episode'}}]}]
+]) {
+  test(name + ' explicitly requests both tracks and episodes in the original read', async () => {
+    const api = await fresh();
+    responses.push(reply(200, body));
+    assert.deepEqual(await read(api), body);
+    assert.deepEqual(calls.map(c => [c.method, c.url.pathname, c.url.searchParams.get('additional_types')]),
+      [['GET', path, 'track,episode']]);
+  });
+}
+
+test('standalone playback accepts track URIs, not episodes; playlist episode offsets and resume still work', async () => {
+  const api = await fresh();
+  const track = 'spotify:track:4iV5W9uYEdYUVa79Axb7Rh';
+  const episode = 'spotify:episode:5Xt5DXGzch68nYYamXrNxZ';
+  const playlist = 'spotify:playlist:3cEYpjA9oz9GiPac4AsH4n';
+  // A rejected selection must never turn into a start/resume command or spend quota.
+  for (const uris of [[episode], [track, episode], []]) {
+    await assert.rejects(api.play(undefined, uris), matches('invalid_request'));
+  }
+  assert.equal(calls.length, 0);
+  responses.push(reply(204), reply(204), reply(204));
+  await api.play(undefined, [track]);
+  await api.play(undefined, undefined, playlist, {uri:episode});
+  await api.play();
+  assert.deepEqual(calls.map(c => c.options.body ? JSON.parse(c.options.body) : null),
+    [{uris:[track]}, {context_uri:playlist, offset:{uri:episode}}, null]);
+  assert.ok(calls.every(c => c.method === 'PUT' && c.url.pathname === '/v1/me/player/play'));
+});
+
 test('playlist items and track-only library reads use documented routes and bounds', async () => {
   const api = await fresh();
   responses.push(reply(200, { items: [] }), reply(200, [true]));

@@ -2,12 +2,18 @@
 import json
 import os
 import shutil
+import time
 import unittest
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
+THEMES = {
+    "default": "Default", "editorial-light": "Editorial Light", "editorial-dark": "Editorial Dark",
+    "terminal": "Terminal", "signal-deck": "Signal Deck", "record-sleeve": "Record Sleeve",
+    "night-drive": "Night Drive",
+}
 ART = """<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
 <rect width="160" height="160" fill="#172b4a"/><circle cx="126" cy="35" r="22" fill="#f3ba85"/>
 <path d="M0 106 59 48 106 104 160 77V160H0Z" fill="#516887"/>
@@ -18,7 +24,8 @@ FIXTURE = """(() => {
   const c = window.chrome ||= {};
   const events = () => { const listeners = new Set(); return {
     addListener: f => listeners.add(f), fire: x => [...listeners].forEach(f => f(x)) }; };
-  const values = {theme: 'default'};
+  // Keep only the mock extension's settings across navigations in this isolated browser context.
+  const values = JSON.parse(localStorage.getItem('shardtune-test-storage') || '{}');
   window.ports = []; window.sent = [];
   c.runtime = { getManifest: () => ({version:'1.4.0'}), connect: ({name}) => {
     const p = { name, onMessage:events(), onDisconnect:events(), postMessage:m => window.sent.push(m),
@@ -26,7 +33,7 @@ FIXTURE = """(() => {
   }};
   c.storage = {local: {
     get(keys,cb) { const x=Object.fromEntries([keys].flat().filter(k=>k in values).map(k=>[k,values[k]])); cb?.(x); return Promise.resolve(x); },
-    set(v, cb) { Object.assign(values,v); cb?.(); return Promise.resolve(); }
+    set(v, cb) { Object.assign(values,v); localStorage.setItem('shardtune-test-storage', JSON.stringify(values)); cb?.(); return Promise.resolve(); }
   }};
   c.commands = {getAll(cb) { cb?.([]); return Promise.resolve([]); }};
   c.tabs = {create(){}};
@@ -83,7 +90,7 @@ class Popup(unittest.TestCase):
         self.page.on("pageerror", lambda err: self.errors.append(str(err)))
         self.page.set_default_timeout(2000)
         self.page.goto("http://fixture.invalid/popup/popup.html")
-        self.page.wait_for_function("window.ports.length > 0")
+        self.wait_until("window.ports.length > 0")
 
     def send(self, msg):
         self.page.evaluate("msg => window.reply(msg)", msg)
@@ -91,8 +98,17 @@ class Popup(unittest.TestCase):
     def requests(self, action):
         return self.page.evaluate("a=>sent.filter(m=>m.action===a)", action)
 
+    def wait_until(self, expression, *, arg=None):
+        # Re-evaluate via the automation protocol. In-page polling would use eval()
+        # after the first false result, which an MV3 popup correctly disallows.
+        end = time.monotonic() + 2
+        while not self.page.evaluate(expression, arg):
+            if time.monotonic() >= end:
+                self.fail("Timed out waiting for " + expression)
+            time.sleep(0.02)
+
     def wait_for(self, action, count=1):
-        self.page.wait_for_function("([a,n])=>sent.filter(m=>m.action===a).length >= n", arg=[action, count])
+        self.wait_until("([a,n])=>sent.filter(m=>m.action===a).length >= n", arg=[action, count])
         return self.requests(action)[-1]
 
     def connect(self):
@@ -224,6 +240,30 @@ class Popup(unittest.TestCase):
         self.assertEqual(self.requests("play")[-1]["contextUri"], "spotify:playlist:pl")
         self.assertEqual(self.requests("play")[-1]["offset"], {"uri":"spotify:track:b"})
 
+    def test_episode_is_a_spotify_link_in_queue_and_plays_only_in_playlist_context(self):
+        self.connect()
+        episode = {"id":"e", "name":"Side B", "type":"episode", "uri":"spotify:episode:e",
+                   "duration_ms":180000, "show":{"name":"Night Desk"}}
+        req = self.wait_for("get-queue")
+        self.send({"type":"queue","requestId":req["requestId"],"data":{"queue":[episode, track("t","Side A")]}})
+        queue = self.page.locator("#queue-list")
+        self.assertEqual(queue.get_by_role("link",name="Side B").get_attribute("href"), "https://open.spotify.com/episode/e")
+        self.assertEqual(queue.get_by_role("button",name="Play Side B",exact=True).count(), 0)
+        queue.get_by_role("button",name="Play Side A",exact=True).click()
+        self.assertEqual(self.requests("play")[-1]["uris"], ["spotify:track:t"])
+        self.page.locator("#playlists-btn").click()
+        rid = self.wait_for("get-playlists")["requestId"]
+        self.send({"type":"playlists","requestId":rid,"data":{"items":[{"id":"pl","uri":"spotify:playlist:pl","name":"Both sides"}]}})
+        self.page.get_by_role("button",name="Browse Both sides").click()
+        rid = self.wait_for("get-playlist-tracks")["requestId"]
+        self.send({"type":"playlist-tracks","requestId":rid,"data":{"playlistId":"pl",
+                   "contextUri":"spotify:playlist:pl","items":{"items":[{"item":episode}]}}})
+        self.page.locator("#playlist-items").get_by_role("button",name="Play Side B",exact=True).click()
+        command = self.requests("play")[-1]
+        self.assertEqual(command.get("contextUri"), "spotify:playlist:pl")
+        self.assertEqual(command.get("offset"), {"uri":"spotify:episode:e"})
+        self.assertNotIn("uris", command)
+
     def test_empty_stale_and_restricted_playback_remain_distinct(self):
         self.connect()
         self.send({"type":"error", "action":"get-state", "status":429, "data":"Spotify rate limit"})
@@ -253,7 +293,7 @@ class Popup(unittest.TestCase):
         self.send({"type":"error","action":"get-state","status":429,"quotaScope":"player","quotaFeature":"player",
                    "reason":"QUOTA_EXCEEDED","automaticPaused":True,"data":"Stopped"})
         self.page.evaluate("ports[0].onDisconnect.fire()")
-        self.page.wait_for_function("ports.length === 2")
+        self.wait_until("ports.length === 2")
         self.assertEqual(len(self.requests("get-state")),1)
         self.assertIn("quota",self.page.locator("#state-message").text_content().lower())
         self.page.locator("#state-retry").click()
@@ -269,7 +309,7 @@ class Popup(unittest.TestCase):
         self.send({"type":"error","action":"get-queue","requestId":q["requestId"],"status":429,
                    "reason":"QUOTA_EXCEEDED","quotaScope":"other","quotaFeature":"queue","data":"Queue quota"})
         self.page.evaluate("ports[0].onDisconnect.fire()")
-        self.page.wait_for_function("ports.length === 2")
+        self.wait_until("ports.length === 2")
         self.send({"type":"auth-success"})
         self.send(playing(track("b","Recovered track")))
         self.assertEqual(len(self.requests("get-queue")),1)
@@ -347,7 +387,7 @@ class Popup(unittest.TestCase):
         self.assertIn("access", self.page.locator("#queue-list").text_content().lower())
         self.assertNotIn("empty", self.page.locator("#queue-list").text_content().lower())
 
-    def test_sleep_confirmation_and_four_themes_survive_keyboard_navigation(self):
+    def test_sleep_confirmation_and_seven_themes_survive_keyboard_navigation(self):
         self.connect()
         self.page.locator("#sleep-btn").focus()
         self.page.keyboard.press("Enter")
@@ -358,11 +398,28 @@ class Popup(unittest.TestCase):
         self.send({"type":"sleep-set","data":{"expiresAt":expires}})
         self.assertIn("15",self.page.locator("#sleep-countdown").text_content())
         self.page.locator("#settings-btn").click()
-        for theme in ["editorial-light", "editorial-dark", "terminal", "default"]:
-            self.page.locator("#theme-"+theme).click()
-            self.assertEqual(self.page.locator("html").get_attribute("data-theme"),theme)
+        for theme, name in THEMES.items():
+            button = self.page.get_by_role("button",name=name,exact=True)
+            self.assertEqual(button.count(),1,name)
+            button.press("Enter")
+            self.assertTrue(button.evaluate("e=>document.activeElement===e"))
+            self.assertEqual(self.page.locator("html").get_attribute("data-theme"), theme)
+            self.assertEqual(button.get_attribute("aria-pressed"), "true")
+            self.assertEqual(self.page.locator(".themes [aria-pressed=true]").count(), 1)
+            self.assertEqual(self.page.evaluate("(async()=> (await chrome.storage.local.get('theme')).theme)()"), theme)
         self.page.locator("#settings-back").click()
         self.assertTrue(self.page.locator("#settings-btn").evaluate("e=>document.activeElement===e"))
+
+    def test_new_popup_restores_appearance_and_defaults_on_unknown_or_missing_value(self):
+        # Reopen the real document, with the same simulated browser storage area.
+        self.assertEqual(self.page.locator("html").get_attribute("data-theme"), "default")
+        for value in [*THEMES, "signal", None]:
+            self.page.evaluate("theme => chrome.storage.local.set({theme})", value)
+            self.page.reload()
+            self.wait_until("window.ports.length > 0")
+            expected = value if value in THEMES else "default"
+            self.assertEqual(self.page.locator("html").get_attribute("data-theme"), expected)
+            self.assertEqual(self.page.locator(".themes [aria-pressed=true]").get_attribute("data-theme-value"), expected)
 
     def test_home_preview_all_controls_fit_and_no_page_errors(self):
         self.connect()
@@ -370,9 +427,33 @@ class Popup(unittest.TestCase):
         req = self.requests("get-queue")[-1]
         self.send({"type":"queue","requestId":req["requestId"],"data":{"queue":queue}})
         self.page.locator("#album-art").evaluate("el=>el.decode()")
-        self.assertFalse(self.page.evaluate("document.documentElement.scrollWidth > innerWidth"))
-        for selector in ["#play-btn","#device-trigger","#queue-list"]:
-            self.assertTrue(self.page.locator(selector).evaluate("el=>el.getBoundingClientRect().top < innerHeight"))
+        for width in (320, 390):
+            self.page.set_viewport_size({"width":width, "height":570})
+            for theme, name in THEMES.items():
+                with self.subTest(theme=theme, width=width):
+                    self.page.locator("#settings-btn").click()
+                    self.page.get_by_role("button",name=name,exact=True).press("Enter")
+                    self.assertTrue(self.page.evaluate("document.activeElement.matches(':focus-visible')"))
+                    self.assertFalse(self.page.locator(".sheet-body").evaluate("e => e.scrollWidth > e.clientWidth"))
+                    self.page.keyboard.press("Escape")
+                    self.assertFalse(self.page.evaluate("document.documentElement.scrollWidth > innerWidth"))
+                    self.assertFalse(self.page.locator(".page-scroll").evaluate("e => e.scrollWidth > e.clientWidth"))
+                    for selector in ["#play-btn","#device-trigger","#queue-list","#spotify-link"]:
+                        self.assertTrue(self.page.locator(selector).evaluate("e=>e.getBoundingClientRect().top < innerHeight"))
+                    self.assertTrue(self.page.locator("#album-art").evaluate("""e => {
+                        const s = getComputedStyle(e), r = e.getBoundingClientRect();
+                        return e.complete && e.naturalWidth > 0 && e.naturalWidth === e.naturalHeight &&
+                            Math.abs(r.width-r.height) <= 1 && s.objectFit === 'contain' && s.filter === 'none' &&
+                            s.opacity === '1' && s.transform === 'none';
+                    }"""))
+                    self.assertEqual(self.page.locator("#spotify-link img:visible").count(), 1)
+                    expected = "black" if theme == "editorial-light" else "white"  # Sleeve uses a dark footer.
+                    self.assertTrue(self.page.locator("#spotify-link img:visible").get_attribute("src").endswith("-"+expected+".svg"))
+                    cover = self.page.locator("#art-frame").bounding_box()
+                    meta = self.page.locator(".meta").bounding_box()
+                    self.assertEqual(cover["x"] > meta["x"], theme in {"signal-deck", "record-sleeve"})
+                    if theme == "signal-deck":
+                        self.assertEqual(self.page.locator(".transport").evaluate("e=>getComputedStyle(e).display"), "grid")
         if path := os.environ.get("SHARDTUNE_POPUP_PREVIEW"):
             self.page.locator("body").screenshot(path=path)
         self.assertEqual(self.errors, [])
