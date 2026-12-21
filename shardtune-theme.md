@@ -1,4 +1,6 @@
-# ShardTune Design Theme
+# ShardTune Design Theme (legacy reference)
+
+This document describes the previous popup. For the current layout, themes, and component tokens, see `popup/popup.html` and `popup/popup.css`.
 
 > Derived from **ShardPass** (Swiss Vermillion shell) × **ShardPet** (Pixel Arcade overlay).  
 > Accent swapped from vermillion → Spotify Green. Built for a Brave/Chrome MV3 extension popup.

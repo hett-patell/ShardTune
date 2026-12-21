@@ -1,449 +1,150 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="en" data-theme="default">
 <head>
-  <meta charset="UTF-8">
-  <!-- Apply saved theme before first paint to avoid a flash of the default look -->
-  <script>
-    try {
-      chrome.storage.local.get('theme', r => {
-        document.documentElement.dataset.theme = r.theme || 'default';
-      });
-    } catch (e) { document.documentElement.dataset.theme = 'default'; }
-  </script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ShardTune · Playback controller</title>
   <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
 </head>
 <body>
+  <main>
+    <section id="loading-screen" class="welcome">
+      <div class="brand"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#brand"></use></svg> ShardTune</div>
+      <h1>Connecting to your player</h1>
+      <p id="boot-message" role="status">Checking the connection…</p>
+      <button id="boot-retry" class="pill" hidden>Try again</button>
+    </section>
 
-  <!-- AUTH SCREEN -->
-  <div id="auth-screen" class="auth-screen">
-    <div class="logo-large">
-      <svg viewBox="0 0 24 24" fill="none">
-        <rect x="2" y="6" width="4" height="12" fill="#1db954"/>
-        <rect x="8" y="3" width="4" height="18" fill="#1db954"/>
-        <rect x="14" y="8" width="4" height="8" fill="#1db954"/>
-        <rect x="20" y="10" width="3" height="4" fill="#1db954" opacity="0.4"/>
-      </svg>
-    </div>
-    <div class="brand-large">SHARDTUNE</div>
-    <div class="tagline">Spotify desk controller</div>
+    <section id="auth-screen" class="welcome" aria-labelledby="auth-title" hidden>
+      <div class="brand"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#brand"></use></svg> ShardTune</div>
+      <p class="eyebrow">Personal controller</p>
+      <h1 id="auth-title">Your music,<br>one tab closer.</h1>
+      <p>Control Spotify on a device you already use. Playback control requires Spotify Premium.</p>
+      <form id="setup-section">
+        <label for="client-id-input">Spotify Client ID</label>
+        <div class="input-row"><input id="client-id-input" type="text" placeholder="Your app’s Client ID" spellcheck="false" autocomplete="off" required><button class="pill primary" id="save-id-btn">Save</button></div>
+        <button class="text-btn" id="cancel-client-id" type="button" hidden>Keep current Client ID</button>
+      </form>
+      <p class="hint">In your <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Spotify Developer Dashboard</a>, add this redirect URI. Use a Client ID, never a Client Secret.</p>
+      <button id="redirect-uri" class="code" type="button" title="Copy redirect URI"></button>
+      <button id="auth-btn" class="primary connect" type="button" hidden>Connect Spotify <svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#arrow"></use></svg></button>
+      <button class="text-btn" id="change-client-id" type="button" hidden>Change Client ID</button>
+      <p id="auth-error" class="notice" role="status"></p>
+    </section>
 
-    <!-- Setup: Client ID -->
-    <div id="setup-section" class="setup-section">
-      <div class="setup-label">Spotify Client ID</div>
-      <div class="setup-row">
-        <input id="client-id-input" class="setup-input" type="text" placeholder="Paste your Client ID" spellcheck="false" autocomplete="off">
-        <button id="save-id-btn" class="setup-save">Save</button>
-      </div>
-      <div class="setup-hint">
-        Create an app at <span class="setup-link" id="open-spotify-dev">developer.spotify.com/dashboard</span>
-        <br>Redirect URI: <code id="redirect-uri"></code>
-      </div>
-    </div>
-
-    <button id="auth-btn" class="auth-btn hidden">Connect Spotify</button>
-    <div id="auth-error" class="auth-error hidden"></div>
-  </div>
-
-  <!-- PLAYER SCREEN -->
-  <div id="player-screen" class="hidden">
-
-    <!-- Header -->
-    <div class="header">
-      <div class="header-left">
-        <div class="logo">
-          <svg viewBox="0 0 24 24" fill="none">
-            <rect x="2" y="6" width="4" height="12" fill="#1db954"/>
-            <rect x="8" y="3" width="4" height="18" fill="#1db954"/>
-            <rect x="14" y="8" width="4" height="8" fill="#1db954"/>
-            <rect x="20" y="10" width="3" height="4" fill="#1db954" opacity="0.4"/>
-          </svg>
+    <section id="player-screen" aria-label="Playback controller" hidden>
+      <header class="app-bar">
+        <div class="brand"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#brand"></use></svg> ShardTune</div>
+        <div class="bar-tools">
+          <button id="search-btn" class="pill" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#search"></use></svg> Search</button>
+          <button id="settings-btn" class="icon-btn" title="Settings" aria-label="Settings" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#settings"></use></svg></button>
         </div>
-        <span class="brand">SHARDTUNE</span>
-      </div>
-      <div class="header-right">
-        <div id="sleep-badge" class="sleep-badge" title="Sleep timer active">
-          <span id="sleep-countdown"></span>
-        </div>
-        <div id="sleep-btn" class="h-btn" title="Sleep timer">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-            <circle cx="8" cy="8" r="6"/>
-            <path d="M8 4v4l3 2"/>
-          </svg>
-        </div>
-        <div id="dashboard-btn" class="h-btn" title="Open dashboard">
-          <svg viewBox="0 0 16 16" fill="none">
-            <rect x="1" y="1" width="6" height="6" fill="currentColor" opacity="0.8"/>
-            <rect x="9" y="1" width="6" height="6" fill="currentColor" opacity="0.5"/>
-            <rect x="1" y="9" width="6" height="6" fill="currentColor" opacity="0.5"/>
-            <rect x="9" y="9" width="6" height="6" fill="currentColor" opacity="0.3"/>
-          </svg>
-        </div>
-        <div id="settings-btn" class="h-btn" title="Settings">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-            <circle cx="8" cy="8" r="2.5"/>
-            <path d="M8 1v2m0 10v2M1 8h2m10 0h2M2.9 2.9l1.4 1.4m7.4 7.4l1.4 1.4M13.1 2.9l-1.4 1.4M4.3 11.7l-1.4 1.4"/>
-          </svg>
-        </div>
-        <div id="logout-btn" class="h-btn" title="Logout">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-            <path d="M6 2H3v12h3M11 5l3 3-3 3M6 8h8"/>
-          </svg>
-        </div>
-      </div>
-    </div>
-
-
-    <!-- Sleep Timer Dropdown -->
-    <div id="sleep-dropdown" class="sleep-dropdown">
-      <div class="sleep-option" data-minutes="15">15 minutes</div>
-      <div class="sleep-option" data-minutes="30">30 minutes</div>
-      <div class="sleep-option" data-minutes="45">45 minutes</div>
-      <div class="sleep-option" data-minutes="60">60 minutes</div>
-      <div class="sleep-custom">
-        <input id="sleep-custom-input" class="sleep-custom-input" type="number" min="1" max="480" placeholder="Custom" spellcheck="false">
-        <button id="sleep-custom-btn" class="sleep-custom-btn">Set</button>
-      </div>
-      <div class="sleep-option" data-minutes="0">Cancel timer</div>
-    </div>
-
-    <!-- Greeting (Fixed) -->
-    <div class="greeting-bar">
-      <div>
-        <div id="greeting-label" class="greeting-label"></div>
-        <div id="greeting-name-lg" class="greeting-name-lg"></div>
-      </div>
-    </div>
-
-    <!-- Search Bar (Fixed) -->
-    <div class="search-bar">
-      <input id="search-input" class="search-input" type="text" placeholder="Search tracks, artists..." spellcheck="false" autocomplete="off">
-      <div id="search-results" class="search-results hidden"></div>
-    </div>
-
-    <!-- Scrollable Content -->
-    <div class="scroll-content">
-      <!-- Now Playing -->
-      <div class="now-playing">
-        <div class="art-frame" id="device-trigger" title="Switch device">
-          <img id="album-art" class="hidden" alt="">
-          <div id="art-placeholder" class="art-placeholder">
-            <svg viewBox="0 0 24 24" fill="#1db954">
-              <rect x="8" y="2" width="2" height="14"/>
-              <rect x="16" y="4" width="2" height="12"/>
-              <rect x="10" y="2" width="8" height="2"/>
-              <rect x="4" y="14" width="6" height="4"/>
-              <rect x="12" y="12" width="6" height="4"/>
-            </svg>
-          </div>
-        </div>
-        <div class="track-meta">
-          <div id="track-name" class="track-name">Not playing</div>
-          <div id="track-sub" class="track-sub">—</div>
-          <div class="track-actions">
-            <div id="device-tag" class="device-tag hidden">
-              <div class="pulse-dot"></div>
-              <span id="device-label" class="device-name"></span>
+      </header>
+      <div class="page-scroll">
+        <section class="player" aria-labelledby="track-name">
+          <div class="hero">
+            <div id="art-frame" class="art-frame">
+              <a id="art-link" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true" hidden><img id="album-art" alt="" referrerpolicy="no-referrer"></a>
+              <span id="art-placeholder"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#note"></use></svg></span>
             </div>
-            <button id="like-btn" class="like-btn hidden" title="Save to library">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                <path d="M8 14s-5.5-3.5-5.5-7.5C2.5 4 4 2.5 5.5 2.5c1.1 0 2 .6 2.5 1.5.5-.9 1.4-1.5 2.5-1.5 1.5 0 3 1.5 3 3 0 4-5.5 7.5-5.5 7.5z"/>
-              </svg>
-            </button>
-            <button id="copy-btn" class="copy-btn hidden" title="Copy track link">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-                <rect x="5" y="5" width="8" height="9"/>
-                <path d="M5 5V3h8v9h-2"/>
-              </svg>
-            </button>
+            <div class="meta">
+              <div id="playback-status" class="eyebrow">Playback</div>
+              <h1 id="track-name">Checking playback…</h1>
+              <p id="track-sub"></p>
+              <p id="album-name" class="subtle"></p>
+            </div>
           </div>
-        </div>
-      </div>
-
-      <!-- Device Picker -->
-      <div id="device-dropdown" class="device-dropdown"></div>
-
-      <!-- Waveform Visualizer -->
-      <div id="waveform" class="waveform"></div>
-
-      <!-- Progress -->
-      <div class="progress-section">
-        <div id="progress-track" class="progress-track">
-          <div id="progress-fill" class="progress-fill">
-            <div class="progress-knob"></div>
+          <div id="state-notice" class="notice-line" hidden><p id="state-message" role="status"></p><button id="state-retry" class="text-btn">Retry</button></div>
+          <div class="timeline">
+            <input id="progress-track" type="range" aria-label="Seek position" min="0" max="1" step="1000" value="0" disabled>
+            <div class="times"><span id="time-current">–:––</span><span id="time-total">–:––</span></div>
           </div>
-        </div>
-        <div class="progress-times">
-          <span id="time-current">0:00</span>
-          <span id="time-total">0:00</span>
-        </div>
-      </div>
-
-      <!-- Transport -->
-      <div class="transport">
-        <button id="shuffle-btn" class="t-btn subtle" title="Shuffle">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square">
-            <path d="M1 4h3l4 8h4m0-8H8L7 5.5M14 4l-2-2m2 2l-2 2M14 12l-2-2m2 2l-2 2"/>
-          </svg>
-        </button>
-        <button id="prev-btn" class="t-btn" title="Previous">
-          <svg viewBox="0 0 16 16" fill="currentColor">
-            <rect x="1" y="2" width="2" height="12"/>
-            <polygon points="14,2 14,14 5,8"/>
-          </svg>
-        </button>
-        <button id="play-btn" class="t-btn play" title="Play">
-          <svg id="icon-play" viewBox="0 0 16 16" fill="currentColor">
-            <polygon points="4,2 4,14 13,8"/>
-          </svg>
-          <svg id="icon-pause" viewBox="0 0 16 16" fill="currentColor" class="hidden">
-            <rect x="3" y="2" width="4" height="12"/>
-            <rect x="9" y="2" width="4" height="12"/>
-          </svg>
-        </button>
-        <button id="next-btn" class="t-btn" title="Next">
-          <svg viewBox="0 0 16 16" fill="currentColor">
-            <polygon points="2,2 2,14 11,8"/>
-            <rect x="13" y="2" width="2" height="12"/>
-          </svg>
-        </button>
-        <button id="repeat-btn" class="t-btn subtle" title="Repeat">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square">
-            <path d="M2 5h12v4m0-4l-2-2m2 2l-2 2M14 11H2V7m0 4l2 2m-2-2l2-2"/>
-          </svg>
-        </button>
-      </div>
-
-      <!-- Volume -->
-      <div class="volume-row">
-        <div class="vol-icon">
-          <svg viewBox="0 0 16 16" fill="currentColor">
-            <rect x="0" y="5" width="4" height="6"/>
-            <polygon points="4,5 9,1 9,15 4,11"/>
-            <rect x="11" y="4" width="1.5" height="8" opacity="0.6"/>
-            <rect x="13.5" y="2" width="1.5" height="12" opacity="0.3"/>
-          </svg>
-        </div>
-        <div id="vol-track" class="vol-track">
-          <div id="vol-fill" class="vol-fill"></div>
-        </div>
-        <span id="vol-pct" class="vol-pct">—</span>
-      </div>
-
-      <div class="sep"></div>
-
-      <!-- Queue -->
-      <div class="queue-section">
-        <div id="queue-label" class="section-label">Up Next</div>
-        <div id="queue-list" class="q-list">
-          <div class="q-item">
-            <span class="q-idx" style="color:var(--fg-faint)">—</span>
+          <div class="transport" role="group" aria-label="Playback controls">
+            <button id="shuffle-btn" class="icon-btn secondary" aria-label="Shuffle" aria-pressed="false" title="Shuffle" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#shuffle"></use></svg></button>
+            <button id="prev-btn" class="icon-btn skip" aria-label="Previous track" title="Previous track" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#previous"></use></svg></button>
+            <button id="play-btn" class="round-play" aria-label="Play" title="Play" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#play"></use></svg></button>
+            <button id="next-btn" class="icon-btn skip" aria-label="Next track" title="Next track" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#next"></use></svg></button>
+            <button id="repeat-btn" class="icon-btn secondary" aria-label="Repeat: off" aria-pressed="false" title="Repeat: off" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#repeat"></use></svg></button>
           </div>
+          <div class="episode-seek" id="spoken-controls" role="group" aria-label="Episode position" hidden>
+            <button id="back-fifteen" class="pill">Back 15 seconds</button>
+            <button id="forward-fifteen" class="pill">Forward 15 seconds</button>
+          </div>
+          <div class="output-row">
+            <button id="device-trigger" class="device" aria-label="Choose device" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#device"></use></svg><span id="device-label">Choose device</span><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#down"></use></svg></button>
+            <div class="volume"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#volume"></use></svg><input id="vol-track" type="range" aria-label="Volume" min="0" max="100" value="0" disabled><span id="vol-pct">–</span></div>
+          </div>
+        </section>
+        <section class="queue" aria-labelledby="queue-label">
+          <div class="section-head"><div><p class="eyebrow">Queue</p><h2 id="queue-label">Up next</h2></div>
+            <div class="bar-tools"><button id="queue-refresh" class="icon-btn small" aria-label="Refresh queue" title="Refresh queue"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#refresh"></use></svg></button><button id="playlists-btn" class="text-btn" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#list"></use></svg> Playlists</button></div>
+          </div>
+          <div id="queue-list" class="rows"><p class="empty">Waiting for playback…</p></div>
+          <p id="queue-note" class="hint" hidden></p>
+        </section>
+      </div>
+      <footer class="footer">
+        <a id="spotify-link" class="source" href="https://open.spotify.com/" aria-label="Open Spotify" title="Open Spotify" target="_blank" rel="noopener noreferrer"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
+        <div class="footer-tools">
+          <button id="like-btn" class="icon-btn small" aria-label="Save track" aria-pressed="false" title="Save track" hidden><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#plus"></use></svg></button>
+          <button id="copy-btn" class="icon-btn small" aria-label="Copy track link" title="Copy track link" hidden><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#copy"></use></svg></button>
+          <button id="sleep-btn" class="text-btn timer" aria-haspopup="dialog"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#moon"></use></svg> <span>Sleep</span><span id="sleep-countdown"></span></button>
         </div>
-      </div>
+      </footer>
+    </section>
+  </main>
 
-      <!-- Playlists -->
-      <div class="playlists-section">
-        <div class="section-label">Playlists</div>
-        <div id="playlists-list" class="playlists-list"></div>
-      </div>
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <header class="sheet-bar">
+      <button id="settings-back" class="icon-btn" aria-label="Back to player" title="Back to player"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#back"></use></svg></button>
+      <button id="playlist-back" class="icon-btn" aria-label="Back to playlists" title="Back to playlists" hidden><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#back"></use></svg></button>
+      <h2 id="sheet-title">Settings</h2>
+    </header>
+    <div class="sheet-body">
+      <section id="search-panel" hidden>
+        <label class="eyebrow" for="search-input">Search Spotify</label>
+        <input id="search-input" class="wide-input" type="search" placeholder="Track or artist" autocomplete="off" spellcheck="false">
+        <div id="search-results" class="rows" aria-live="polite"></div>
+      </section>
+      <section id="devices-panel" hidden>
+        <p class="hint">Select where Spotify plays. Open the Spotify app on the device to make it available.</p>
+        <div id="device-dropdown" class="rows" aria-live="polite"></div>
+      </section>
+      <section id="playlists-panel" hidden>
+        <p class="hint">Choose a playlist to browse or play.</p>
+        <div id="playlists-list" class="rows" aria-live="polite"></div>
+      </section>
+      <section id="playlist-panel" hidden>
+        <div class="panel-actions"><button id="playlist-play" class="pill primary"><svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#play"></use></svg> Play all</button><a id="open-playlist" class="text-btn" target="_blank" rel="noopener noreferrer">Open on Spotify <svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#arrow"></use></svg></a></div>
+        <div id="playlist-items" class="rows" aria-live="polite"></div>
+      </section>
+      <section id="sleep-panel" hidden>
+        <p class="hint">Pause Spotify after a set time, even when you close this popup.</p>
+        <div id="sleep-dropdown">
+          <p id="sleep-status" role="status"></p>
+          <div class="presets"><button class="pill" data-minutes="15">15 minutes</button><button class="pill" data-minutes="30">30 minutes</button><button class="pill" data-minutes="45">45 minutes</button><button class="pill" data-minutes="60">60 minutes</button></div>
+          <form id="sleep-custom"><label for="sleep-custom-input">Custom timer (1–480 minutes)</label>
+            <div class="input-row"><input type="number" id="sleep-custom-input" min="1" max="480" step="1" required><button class="pill" id="sleep-custom-btn">Set timer</button></div></form>
+          <button class="text-btn" id="cancel-sleep" data-minutes="0">Cancel timer</button>
+        </div>
+      </section>
+      <section id="settings-panel" hidden>
+        <div class="setting"><h3>Appearance</h3><div class="themes" role="group" aria-label="Color theme">
+          <button id="theme-default" data-theme-value="default" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Default</button><button id="theme-editorial-light" data-theme-value="editorial-light" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Editorial Light</button><button id="theme-editorial-dark" data-theme-value="editorial-dark" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Editorial Dark</button><button id="theme-terminal" data-theme-value="terminal" aria-pressed="false"><i class="swatch" aria-hidden="true"></i>Terminal</button>
+        </div></div>
+        <div class="setting"><h3>Connection</h3>
+          <form id="settings-client"><label for="s-client-id">New Spotify Client ID</label><div class="input-row"><input id="s-client-id" type="text" spellcheck="false" autocomplete="off" required><button id="s-save-id" class="pill">Save</button></div></form>
+          <p class="hint">Redirect URI</p><button id="s-redirect-uri" class="code" title="Copy redirect URI"></button>
+          <button class="text-btn" id="logout-btn">Disconnect Spotify</button>
+        </div>
+        <div class="setting"><h3>Keyboard shortcuts</h3><div id="shortcuts-list"></div><button id="s-configure-shortcuts" class="text-btn">Configure in browser <svg class="icon" aria-hidden="true" focusable="false"><use href="ui.svg#arrow"></use></svg></button></div>
+        <div class="setting"><h3>About ShardTune</h3><p class="hint">By <a href="https://networkshard.com/" target="_blank" rel="noopener noreferrer">Het Patel</a> · <span id="s-about-ver"></span> · <a href="https://github.com/hett-patell/ShardTune" target="_blank" rel="noopener noreferrer">GitHub</a></p><button id="s-check-update" class="pill">Check for updates</button><p id="update-status" role="status"></p></div>
+      </section>
     </div>
-
-    <!-- Stats Bar (Fixed) -->
-    <div class="bottom-bar">
-      <div class="b-stat">
-        <span id="stat-min" class="b-val green">0</span>
-        <span class="b-label">MIN</span>
-      </div>
-      <div class="b-stat">
-        <span id="stat-skips" class="b-val">0</span>
-        <span class="b-label">SKIPS</span>
-      </div>
-      <div class="b-stat">
-        <span id="stat-artists" class="b-val">0</span>
-        <span class="b-label">ARTISTS</span>
-      </div>
-      <div class="b-stat">
-        <span id="stat-streak" class="b-val streak">0d</span>
-        <span class="b-label">STREAK</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- SETTINGS SCREEN -->
-  <div id="settings-screen" class="hidden">
-
-    <!-- Settings Header -->
-    <div class="header">
-      <div class="header-left">
-        <div id="settings-back" class="h-btn" title="Back">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
-            <path d="M10 3L5 8l5 5"/>
-          </svg>
-        </div>
-        <span class="brand">SETTINGS</span>
-      </div>
-    </div>
-
-    <div class="settings-scroll">
-
-      <!-- Appearance -->
-      <div class="s-section">
-        <div class="s-head">Appearance</div>
-        <div class="theme-grid">
-          <div class="theme-card" id="theme-default" data-theme-value="default">
-            <div class="theme-swatch">
-              <i style="background:#0c0c0d"></i><i style="background:#1db954"></i><i style="background:#f4f4f5"></i>
-            </div>
-            <div class="theme-card-info">
-              <div class="theme-card-name">Default</div>
-              <div class="theme-card-desc">dark · green</div>
-            </div>
-            <span class="theme-check">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8.5l3.5 3.5L13 4"/></svg>
-            </span>
-          </div>
-          <div class="theme-card" id="theme-editorial-light" data-theme-value="editorial-light">
-            <div class="theme-swatch">
-              <i style="background:#f4efe7"></i><i style="background:#22211e"></i><i style="background:#9a6452"></i>
-            </div>
-            <div class="theme-card-info">
-              <div class="theme-card-name">Editorial Light</div>
-              <div class="theme-card-desc">cream · serif</div>
-            </div>
-            <span class="theme-check">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8.5l3.5 3.5L13 4"/></svg>
-            </span>
-          </div>
-          <div class="theme-card" id="theme-editorial-dark" data-theme-value="editorial-dark">
-            <div class="theme-swatch">
-              <i style="background:#16130f"></i><i style="background:#ece6da"></i><i style="background:#b07a64"></i>
-            </div>
-            <div class="theme-card-info">
-              <div class="theme-card-name">Editorial Dark</div>
-              <div class="theme-card-desc">ink · serif</div>
-            </div>
-            <span class="theme-check">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8.5l3.5 3.5L13 4"/></svg>
-            </span>
-          </div>
-          <div class="theme-card" id="theme-terminal" data-theme-value="terminal">
-            <div class="theme-swatch">
-              <i style="background:#0e0e10"></i><i style="background:#cdcabf"></i><i style="background:#8a877d"></i>
-            </div>
-            <div class="theme-card-info">
-              <div class="theme-card-name">Terminal</div>
-              <div class="theme-card-desc">mono · greyscale</div>
-            </div>
-            <span class="theme-check">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8.5l3.5 3.5L13 4"/></svg>
-            </span>
-          </div>
-        </div>
-      </div>
-
-      <!-- Notifications -->
-      <div class="s-section">
-        <div class="s-head">Notifications</div>
-        <label class="s-toggle">
-          <div class="s-toggle-info">
-            <span class="s-toggle-name">Liked song alerts</span>
-            <span class="s-toggle-desc">Notify when a saved track plays on shuffle</span>
-          </div>
-          <input type="checkbox" id="notif-liked" checked>
-        </label>
-        <label class="s-toggle">
-          <div class="s-toggle-info">
-            <span class="s-toggle-name">Friend activity</span>
-            <span class="s-toggle-desc">Notify when friends play new tracks</span>
-          </div>
-          <input type="checkbox" id="notif-friends" checked>
-        </label>
-        <label class="s-toggle">
-          <div class="s-toggle-info">
-            <span class="s-toggle-name">Focus reminders</span>
-            <span class="s-toggle-desc">Hourly nudge after extended sessions</span>
-          </div>
-          <input type="checkbox" id="notif-focus" checked>
-        </label>
-      </div>
-
-      <!-- Connection -->
-      <div class="s-section">
-        <div class="s-head">Connection</div>
-        <div class="s-field">
-          <div class="s-field-label">Client ID</div>
-          <div class="s-field-row">
-            <input id="s-client-id" class="s-input" type="text" placeholder="Spotify Client ID" spellcheck="false" autocomplete="off">
-            <button id="s-save-id" class="s-btn-save">Save</button>
-          </div>
-        </div>
-        <div class="s-field">
-          <div class="s-field-label">Redirect URI</div>
-          <code id="s-redirect-uri" class="s-code"></code>
-        </div>
-      </div>
-
-      <!-- Data -->
-      <div class="s-section">
-        <div class="s-head">Data</div>
-        <div class="s-row-between">
-          <div>
-            <span class="s-toggle-name">Clear analytics</span>
-            <span class="s-toggle-desc">Peak hours, memory, streak</span>
-          </div>
-          <button id="s-clear-data" class="s-btn-outline">Clear</button>
-        </div>
-      </div>
-
-      <!-- Shortcuts -->
-      <div class="s-section">
-        <div class="s-head">Keyboard Shortcuts</div>
-        <div id="shortcuts-list"></div>
-        <button id="s-configure-shortcuts" class="s-btn-configure">Configure in Browser</button>
-      </div>
-
-      <!-- About -->
-      <div class="s-section s-about">
-        <div class="s-about-brand">
-          <svg viewBox="0 0 24 24" fill="none" class="s-about-logo">
-            <rect x="2" y="6" width="4" height="12" fill="#1db954"/>
-            <rect x="8" y="3" width="4" height="18" fill="#1db954"/>
-            <rect x="14" y="8" width="4" height="8" fill="#1db954"/>
-            <rect x="20" y="10" width="3" height="4" fill="#1db954" opacity="0.4"/>
-          </svg>
-          <div>
-            <div class="s-about-name">ShardTune</div>
-            <div id="s-about-ver" class="s-about-ver">v1.4.0</div>
-          </div>
-        </div>
-        <div class="s-about-credit">
-          <span class="s-about-label">Developed by</span>
-          <span class="s-about-author">Het Patel</span>
-        </div>
-        <div class="s-about-eco">
-          <svg viewBox="0 0 16 16" fill="none" width="12" height="12">
-            <polygon points="8,1 14,6 11,15 5,15 2,6" stroke="#1db954" stroke-width="1.2"/>
-            <polygon points="8,4 11,7 9.5,12 6.5,12 5,7" fill="#1db954" opacity="0.2"/>
-          </svg>
-          <span>Part of the <strong>Shard Ecosystem</strong></span>
-        </div>
-        <div class="s-about-links">
-          <a id="link-github" class="s-link">
-            <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-            GitHub
-          </a>
-          <a id="link-web" class="s-link">
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" width="13" height="13"><circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="3" ry="6"/><path d="M2.5 6h11M2.5 10h11"/></svg>
-            networkshard.com
-          </a>
-        </div>
-        <div id="update-status" class="update-status hidden"></div>
-        <button id="s-check-update" class="s-btn-configure" style="margin-top:10px">Check for Updates</button>
-      </div>
-
-    </div>
-  </div>
-
-  <script type="module" src="popup.js"></script>
+    <footer id="sheet-source" class="footer" hidden><a class="source" id="sheet-source-link" href="https://open.spotify.com/" target="_blank" rel="noopener noreferrer" aria-label="Open Spotify"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a></footer>
+    <p id="sheet-feedback" class="feedback" role="status" hidden></p>
+  </dialog>
+  <p id="feedback" class="feedback" role="status" hidden></p>
 </body>
 </html>

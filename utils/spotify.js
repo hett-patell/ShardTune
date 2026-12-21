@@ -1,446 +1,238 @@
 import * as storage from './storage.js';
+import { createPKCEHandoff } from './spotify-pkce.js';
+import { createSpotifyTransport, jsonOrNull, requireInterest, responseError, spotifyError } from './spotify-http.js';
 
 const SCOPES = [
-  'user-read-playback-state',     // player state, devices, queue
-  'user-modify-playback-state',   // transport controls
-  'user-read-currently-playing',  // now-playing + queue
-  'user-read-recently-played',    // history / energy curve
-  'user-top-read',                // top artists & tracks
-  'user-library-read',            // /me/library/contains
-  'user-library-modify',          // /me/library save/remove
-  'user-follow-read',             // unified library contains
-  'user-follow-modify',           // unified library save/remove
-  'playlist-read-private',        // read user's private playlists
-  'playlist-read-collaborative'   // read collaborative playlists
+  'user-read-playback-state', 'user-modify-playback-state',
+  'user-library-read', 'user-library-modify',
+  'playlist-read-private', 'playlist-read-collaborative'
 ].join(' ');
 const TOKEN_ENDPOINT = 'https://accounts.spotify.com/api/token';
 const AUTH_ENDPOINT = 'https://accounts.spotify.com/authorize';
 const API_BASE = 'https://api.spotify.com/v1';
-
-function generateRandom(length) {
-  const array = new Uint8Array(length);
-  crypto.getRandomValues(array);
-  return Array.from(array, b => b.toString(16).padStart(2, '0')).join('');
-}
-
-async function sha256(plain) {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(plain);
-  const hash = await crypto.subtle.digest('SHA-256', data);
-  return btoa(String.fromCharCode(...new Uint8Array(hash)))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '');
-}
-
-async function getClientId() {
-  const id = await storage.get('client_id');
-  if (!id) throw new Error('Client ID not configured');
-  return id;
-}
-
-export async function setClientId(id) {
-  await storage.set('client_id', id);
-}
-
-export async function hasClientId() {
-  const id = await storage.get('client_id');
-  return !!id;
-}
-
 const REDIRECT_URI = 'http://127.0.0.1:43827/spotify/callback';
+const TOKEN_KEYS = ['access_token', 'refresh_token', 'expires_at'];
+const GRANT_KEYS = [...TOKEN_KEYS, 'pkce_state', 'pkce_verifier'];
+const http = createSpotifyTransport();
 
-export function getRedirectURL() {
-  return REDIRECT_URI;
+const authRequired = () => spotifyError('auth_required', 'Not authenticated. Connect Spotify.');
+const invalid = message => spotifyError('invalid_request', message);
+const badResponse = status => spotifyError('unavailable', 'Spotify returned an unreadable response.', { status });
+
+let session = 0, refreshFlight = null;
+function ensureSession(expected) { if (session !== expected) throw authRequired(); }
+
+export async function setClientId(value) {
+  const id = typeof value === 'string' ? value.trim() : '';
+  if (!id) throw invalid('Enter your Spotify Client ID.');
+  if (id === await storage.get('client_id')) return false;
+  session++; refreshFlight = null;
+  const clearedHandoff = handoff.cancel();
+  // The grant belongs to its public client. Replace the ID and invalidate the
+  // previous credentials in one write rather than refreshing a different app.
+  await storage.setAll({ client_id: id, access_token: null, refresh_token: null, expires_at: null });
+  await Promise.all([clearedHandoff, storage.remove(['pkce_verifier', 'pkce_state'])]); // keys from older versions
+  return true;
+}
+export async function hasClientId() { return !!(await storage.get('client_id')); }
+export function getRedirectURL() { return REDIRECT_URI; }
+
+const handoff = createPKCEHandoff({
+  redirectUri: REDIRECT_URI, authorizeEndpoint: AUTH_ENDPOINT, scope: SCOPES,
+  clientId: () => storage.get('client_id'), accountEpoch: () => session,
+  async exchange(pending, code, check) {
+    check();
+    const response = await tokenRequest({ client_id: pending.clientId, grant_type: 'authorization_code',
+      code, redirect_uri: REDIRECT_URI, code_verifier: pending.verifier }, check);
+    const tokens = await jsonOrNull(response);
+    check();
+    if (!response.ok) throw responseError(response, tokens, true);
+    const record = tokenRecord(tokens, null, response.status);
+    session++; refreshFlight = null; // fence old-account read/refresh results
+    await storage.setAll(record);
+    return record.access_token;
+  }
+});
+export const authenticate = () => handoff.start();
+export const onAuthResult = listener => handoff.listen(listener);
+
+function tokenRequest(fields, check) {
+  return http.request(TOKEN_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(fields) }, check);
+}
+function tokenRecord(tokens, oldRefresh, status) {
+  const refresh = tokens?.refresh_token || oldRefresh;
+  const seconds = Number(tokens?.expires_in);
+  if (typeof tokens?.access_token !== 'string' || !tokens.access_token || typeof refresh !== 'string' ||
+      !refresh || !Number.isFinite(seconds) || seconds <= 0 || !Number.isSafeInteger(Date.now() + seconds * 1000)) {
+    throw badResponse(status);
+  }
+  return { access_token: tokens.access_token, refresh_token: refresh, expires_at: Date.now() + seconds * 1000 };
 }
 
-export async function authenticate() {
-  const clientId = await getClientId();
-  const redirectUrl = getRedirectURL();
-
-  const codeVerifier = generateRandom(64);
-  const codeChallenge = await sha256(codeVerifier);
-  const state = generateRandom(16);
-
-  await storage.set('pkce_verifier', codeVerifier);
-  await storage.set('pkce_state', state);
-
-  const params = new URLSearchParams({
-    client_id: clientId,
-    response_type: 'code',
-    redirect_uri: redirectUrl,
-    scope: SCOPES,
-    state,
-    code_challenge_method: 'S256',
-    code_challenge: codeChallenge
-  });
-
-  const authUrl = `${AUTH_ENDPOINT}?${params}`;
-
-  return new Promise((resolve, reject) => {
-    chrome.tabs.create({ url: authUrl }, tab => {
-      const tabId = tab.id;
-
-      function onBeforeNavigate(details) {
-        if (details.tabId !== tabId || details.frameId !== 0) return;
-        // Exact origin + path match (query carries the code) — prefix matching
-        // would also accept e.g. /spotify/callback.evil.
-        let u, r;
-        try { u = new URL(details.url); r = new URL(redirectUrl); } catch { return; }
-        if (u.origin !== r.origin || u.pathname !== r.pathname) return;
-
-        chrome.webNavigation.onBeforeNavigate.removeListener(onBeforeNavigate);
-        chrome.tabs.onRemoved.removeListener(onRemoved);
-        chrome.tabs.remove(tabId).catch(() => {});
-
-        handleRedirect(details.url, state, codeVerifier, clientId, redirectUrl)
-          .then(resolve)
-          .catch(reject);
+export async function refreshAccessToken({ signal } = {}) {
+  requireInterest(signal);
+  let flight = refreshFlight;
+  if (!flight) {
+    flight = { interests: new Set(), required: false };
+    refreshFlight = flight;
+    flight.result = doRefresh(session, () => {
+      if (!flight.required && ![...flight.interests].some(s => !s.aborted)) {
+        throw spotifyError('cancelled', 'Playback read cancelled.');
       }
-
-      function onRemoved(removedTabId) {
-        if (removedTabId !== tabId) return;
-        chrome.webNavigation.onBeforeNavigate.removeListener(onBeforeNavigate);
-        chrome.tabs.onRemoved.removeListener(onRemoved);
-        reject(new Error('Auth cancelled — tab was closed'));
-      }
-
-      chrome.webNavigation.onBeforeNavigate.addListener(onBeforeNavigate);
-      chrome.tabs.onRemoved.addListener(onRemoved);
-    });
-  });
-}
-
-async function handleRedirect(responseUrl, expectedState, codeVerifier, clientId, redirectUrl) {
-  const url = new URL(responseUrl);
-  const error = url.searchParams.get('error');
-  if (error) {
-    throw new Error(`Spotify denied: ${error}`);
+    }).finally(() => { if (refreshFlight === flight) refreshFlight = null; });
   }
-
-  const code = url.searchParams.get('code');
-  const returnedState = url.searchParams.get('state');
-
-  if (returnedState !== expectedState) {
-    throw new Error('State mismatch');
+  if (signal) flight.interests.add(signal);
+  else flight.required = true;
+  try { return await flight.result; }
+  finally {
+    flight.interests.delete(signal);
+    requireInterest(signal);
   }
-
-  const tokenResponse = await fetch(TOKEN_ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: clientId,
-      grant_type: 'authorization_code',
-      code,
-      redirect_uri: redirectUrl,
-      code_verifier: codeVerifier
-    })
+}
+async function doRefresh(expected, stillNeeded) {
+  const { client_id: clientId, refresh_token: refresh } = await storage.getAll(['client_id', 'refresh_token']);
+  ensureSession(expected);
+  if (!clientId || !refresh) throw authRequired();
+  const response = await tokenRequest({ client_id: clientId, grant_type: 'refresh_token', refresh_token: refresh }, () => {
+    ensureSession(expected); stillNeeded();
   });
-
-  if (!tokenResponse.ok) {
-    const body = await tokenResponse.text();
-    throw new Error(`Token exchange failed: ${tokenResponse.status} — ${body}`);
-  }
-
-  const tokens = await tokenResponse.json();
-  await saveTokens(tokens);
-
-  await storage.remove('pkce_verifier');
-  await storage.remove('pkce_state');
-
-  return tokens.access_token;
-}
-
-async function saveTokens(tokens) {
-  await storage.set('access_token', tokens.access_token);
-  await storage.set('refresh_token', tokens.refresh_token);
-  await storage.set('expires_at', Date.now() + tokens.expires_in * 1000);
-}
-
-let refreshPromise = null;
-
-export async function refreshAccessToken() {
-  if (refreshPromise) return refreshPromise;
-  refreshPromise = doRefresh();
-  try { return await refreshPromise; }
-  finally { refreshPromise = null; }
-}
-
-async function doRefresh() {
-  const clientId = await getClientId();
-  const refreshToken = await storage.get('refresh_token');
-  if (!refreshToken) throw new Error('No refresh token');
-
-  const response = await fetch(TOKEN_ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: clientId,
-      grant_type: 'refresh_token',
-      refresh_token: refreshToken
-    })
-  });
-
+  // Never cancel a refresh that has already been sent: the provider may have
+  // rotated the grant, and other tabs or commands can share this same flight.
+  const tokens = await jsonOrNull(response);
+  ensureSession(expected);
   if (!response.ok) {
-    await storage.remove('access_token');
-    await storage.remove('refresh_token');
-    await storage.remove('expires_at');
-    throw new Error('Refresh failed');
-  }
-
-  const tokens = await response.json();
-  await saveTokens({
-    ...tokens,
-    refresh_token: tokens.refresh_token || refreshToken
-  });
-  return tokens.access_token;
-}
-
-export async function getValidToken() {
-  const { expires_at: expiresAt, access_token: accessToken } = await storage.getAll(['expires_at', 'access_token']);
-
-  if (!accessToken) return null;
-
-  if (Date.now() > (expiresAt || 0) - 60000) {
-    try {
-      return await refreshAccessToken();
-    } catch {
-      return null;
+    // Only an explicit OAuth invalid_grant is evidence of a revoked credential.
+    if ([400, 401].includes(response.status) && tokens?.error === 'invalid_grant') {
+      await logout();
+      throw authRequired();
     }
+    throw responseError(response, tokens, true);
   }
-
-  return accessToken;
+  const record = tokenRecord(tokens, refresh, response.status);
+  await storage.setAll(record); // accept rotation atomically; preserve the prior refresh token if omitted
+  return record.access_token;
 }
-
+export async function getValidToken({ signal } = {}) {
+  const expected = session;
+  requireInterest(signal);
+  const creds = await storage.getAll(TOKEN_KEYS);
+  requireInterest(signal); ensureSession(expected);
+  if (creds.access_token && Date.now() < (creds.expires_at || 0) - 60_000) return creds.access_token;
+  if (!creds.refresh_token) return null;
+  try { return await refreshAccessToken({ signal }); }
+  catch (err) { if (err.code === 'auth_required') return null; throw err; }
+}
 export async function logout() {
-  await storage.remove('access_token');
-  await storage.remove('refresh_token');
-  await storage.remove('expires_at');
+  session++; refreshFlight = null;
+  await Promise.all([storage.remove(GRANT_KEYS), handoff.cancel()]);
 }
-
-let globalRateLimitedUntil = 0;
 
 async function apiFetch(endpoint, options = {}) {
-  // Block all requests if rate limited
-  if (Date.now() < globalRateLimitedUntil) {
-    const err = new Error('Rate limited');
-    err.retryAfterMs = globalRateLimitedUntil - Date.now();
-    throw err;
-  }
-
-  const token = await getValidToken();
-  if (!token) throw new Error('Not authenticated');
-
-  let response = await fetch(`${API_BASE}${endpoint}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...options.headers
-    }
-  });
-
+  const expected = session;
+  const signal = options.signal;
+  const current = () => { requireInterest(signal); ensureSession(expected); };
+  const token = await getValidToken({ signal });
+  if (!token) throw authRequired();
+  current();
+  const read = !options.method || options.method === 'GET' || options.method === 'HEAD';
+  const send = bearer => http.request(API_BASE + endpoint, {
+    ...options, headers: { ...options.headers, Authorization: 'Bearer ' + bearer }
+  }, current);
+  let response = await send(token);
+  current();
   if (response.status === 401) {
-    // A 401 means the token is bad. Try one refresh; if that throws (revoked
-    // grant) or the retry is still 401, surface it as an auth failure so the
-    // poll loop re-prompts, rather than a generic "API error".
-    let newToken;
-    try {
-      newToken = await refreshAccessToken();
-    } catch {
-      throw new Error('Not authenticated');
+    // A concurrent read may already have refreshed while this request was in
+    // flight. Never exchange the rotated grant a second time unnecessarily.
+    const latest = await storage.get('access_token');
+    current();
+    const renewed = latest && latest !== token ? latest : await refreshAccessToken({ signal });
+    current();
+    if (!read) {
+      throw spotifyError('command_not_replayed', 'Spotify refreshed your session. Use the control again if needed.', { status: 401 });
     }
-    response = await fetch(`${API_BASE}${endpoint}`, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${newToken}`,
-        ...options.headers
-      }
-    });
-    if (response.status === 401) throw new Error('Not authenticated');
+    response = await send(renewed);
+    current();
+    if (response.status === 401) throw spotifyError('auth_required', 'Spotify rejected the renewed session. Reconnect Spotify.', { status: 401 });
   }
-
-  if (response.status === 429) {
-    const ra = parseInt(response.headers.get('Retry-After') || '5', 10);
-    const retryAfterMs = (Number.isNaN(ra) ? 5 : ra) * 1000;
-    console.warn('[ShardTune API] Rate limited! Retry-After:', ra, 'seconds');
-    globalRateLimitedUntil = Date.now() + retryAfterMs;
-    const err = new Error('Rate limited');
-    err.retryAfterMs = retryAfterMs;
-    throw err;
-  }
-
-  if (!response.ok && response.status !== 204) {
-    // Surface Spotify's documented error body ({ error: { status, message } })
-    // so callers can give the user a meaningful reason, not just a code.
-    let detail = '';
-    try {
-      const body = await response.json();
-      console.error('[ShardTune API] Error body:', body);
-      if (body?.error?.message) detail = ` — ${body.error.message}`;
-    } catch {}
-    throw new Error(`API error: ${response.status}${detail}`);
-  }
-
-  if (response.status === 204) return null;
-  const text = await response.text();
-  try { return JSON.parse(text); } catch { return null; }
+  if (!response.ok) throw responseError(response, await jsonOrNull(response));
+  if (response.status === 204 || !read) return null;
+  const data = await jsonOrNull(response);
+  current();
+  if (data == null || typeof data !== 'object') throw badResponse(response.status);
+  return data;
 }
 
-export function isRateLimited() {
-  return Date.now() < globalRateLimitedUntil;
-}
+export const getRateLimitInfo = () => http.rateInfo();
+export const getRateLimitRemaining = () => http.remaining();
+export const isRateLimited = () => http.remaining() > 0;
 
-export function getRateLimitRemaining() {
-  return Math.max(0, globalRateLimitedUntil - Date.now());
+export async function getPlayerState({ signal } = {}) {
+  const state = await apiFetch('/me/player', { signal });
+  if (state !== null && typeof state.is_playing !== 'boolean') throw badResponse(200);
+  return state;
 }
+export const getDevices = ({ signal } = {}) => apiFetch('/me/player/devices', { signal });
+export const getQueue = ({ signal } = {}) => apiFetch('/me/player/queue', { signal });
+export const getUserProfile = ({ signal } = {}) => apiFetch('/me', { signal });
 
-export function getPlayerState() {
-  return apiFetch('/me/player');
+function jsonWrite(method, body) {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
-
-export function getDevices() {
-  return apiFetch('/me/player/devices');
-}
-
-export function getQueue() {
-  return apiFetch('/me/player/queue');
-}
-
 export function play(deviceId, uris, contextUri, offset) {
-  const params = deviceId ? `?device_id=${deviceId}` : '';
+  const params = deviceId ? '?' + new URLSearchParams({ device_id: deviceId }) : '';
   let body;
   if (contextUri) {
     body = { context_uri: contextUri };
     if (offset != null) body.offset = offset;
-  } else if (uris?.length) {
-    body = { uris };
-  }
-  return apiFetch(`/me/player/play${params}`, {
-    method: 'PUT',
-    ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {})
-  });
+  } else if (uris?.length) body = { uris };
+  return apiFetch('/me/player/play' + params, body ? jsonWrite('PUT', body) : { method: 'PUT' });
 }
-
-export function pause() {
-  return apiFetch('/me/player/pause', { method: 'PUT' });
-}
-
-export function next() {
-  return apiFetch('/me/player/next', { method: 'POST' });
-}
-
-export function previous() {
-  return apiFetch('/me/player/previous', { method: 'POST' });
-}
-
-export function seek(positionMs) {
-  return apiFetch(`/me/player/seek?position_ms=${positionMs}`, { method: 'PUT' });
-}
-
-export function setVolume(percent) {
-  return apiFetch(`/me/player/volume?volume_percent=${percent}`, { method: 'PUT' });
-}
-
-export function setShuffle(state) {
-  return apiFetch(`/me/player/shuffle?state=${state}`, { method: 'PUT' });
-}
-
-export function setRepeat(mode) {
-  return apiFetch(`/me/player/repeat?state=${mode}`, { method: 'PUT' });
-}
-
-export function transferPlayback(deviceId, shouldPlay = true) {
-  return apiFetch('/me/player', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ device_ids: [deviceId], play: shouldPlay })
-  });
-}
-
-export function getUserProfile() {
-  return apiFetch('/me');
-}
-
-export function getRecentlyPlayed(limit = 50) {
-  return apiFetch(`/me/player/recently-played?limit=${limit}`);
-}
-
-export function getTopArtists(timeRange = 'short_term', limit = 10) {
-  return apiFetch(`/me/top/artists?time_range=${timeRange}&limit=${limit}`);
-}
-
-export function getTopTracks(timeRange = 'short_term', limit = 10) {
-  return apiFetch(`/me/top/tracks?time_range=${timeRange}&limit=${limit}`);
-}
-
-// NB: /audio-features is deprecated by Spotify (403 for apps created after
-// 2024-11-27) and intentionally not used — energy comes from a local proxy.
-
-export async function checkSavedTracks(ids) {
-  const uris = ids.slice(0, 40).map(id => `spotify:track:${id}`).join(',');
-  return apiFetch(`/me/library/contains?uris=${encodeURIComponent(uris)}`);
-}
-
-export async function saveTrack(id) {
-  const uris = encodeURIComponent(`spotify:track:${id}`);
-  return apiFetch(`/me/library?uris=${uris}`, { method: 'PUT' });
-}
-
-export async function removeTrack(id) {
-  const uris = encodeURIComponent(`spotify:track:${id}`);
-  return apiFetch(`/me/library?uris=${uris}`, { method: 'DELETE' });
-}
-
-export async function getTrack(id) {
-  return apiFetch(`/tracks/${id}`);
-}
-
-// The batch GET /tracks endpoint was removed for new apps (Spotify Web API
-// changelog, Feb 2026); only GET /tracks/{id} survives. Fan out over single
-// fetches but keep the original { tracks: [...] } shape so callers (vibe-sync)
-// are unchanged. Failed/missing ids resolve to null, mirroring the old batch
-// response where not-found ids came back as null entries.
-export async function getTracks(ids) {
-  const unique = [...new Set(ids)].filter(Boolean).slice(0, 50);
-  if (!unique.length) return { tracks: [] };
-  const tracks = await Promise.all(
-    unique.map(id => getTrack(id).catch(() => null))
-  );
-  return { tracks };
-}
-
-export async function getUserPlaylists(limit = 50) {
-  return apiFetch(`/me/playlists?limit=${limit}`);
-}
-
-// GET /playlists/{id}/tracks was removed for new apps (Spotify Web API
-// changelog, Feb 2026); use /playlists/{id}/items. The item nesting was renamed
-// track -> item, so the caller reads items[].item ?? items[].track defensively.
-export async function getPlaylistItems(playlistId, limit = 100) {
-  return apiFetch(`/playlists/${playlistId}/items?limit=${limit}`);
-}
-
-// Queue
-
-export async function addToQueue(uri, deviceId) {
+export const pause = () => apiFetch('/me/player/pause', { method: 'PUT' });
+export const next = () => apiFetch('/me/player/next', { method: 'POST' });
+export const previous = () => apiFetch('/me/player/previous', { method: 'POST' });
+export const seek = positionMs => apiFetch('/me/player/seek?' + new URLSearchParams({ position_ms: positionMs }), { method: 'PUT' });
+export const setVolume = percent => apiFetch('/me/player/volume?' + new URLSearchParams({ volume_percent: percent }), { method: 'PUT' });
+export const setShuffle = state => apiFetch('/me/player/shuffle?' + new URLSearchParams({ state }), { method: 'PUT' });
+export const setRepeat = state => apiFetch('/me/player/repeat?' + new URLSearchParams({ state }), { method: 'PUT' });
+export const transferPlayback = (deviceId, shouldPlay = true) =>
+  apiFetch('/me/player', jsonWrite('PUT', { device_ids: [deviceId], play: shouldPlay }));
+export function addToQueue(uri, deviceId) {
   const params = new URLSearchParams({ uri });
   if (deviceId) params.set('device_id', deviceId);
-  return apiFetch(`/me/player/queue?${params}`, { method: 'POST' });
+  return apiFetch('/me/player/queue?' + params, { method: 'POST' });
 }
 
-// Search
-
-export async function search(query, types = ['track', 'artist'], limit = 10) {
-  const params = new URLSearchParams({
-    q: query,
-    type: types.join(','),
-    limit: String(limit)
-  });
-  return apiFetch(`/search?${params}`);
+function boundedLimit(value, max) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(max, Math.max(1, Math.trunc(n))) : max;
+}
+export async function search(query, types = ['track', 'artist'], limit = 10, offset = 0, { signal } = {}) {
+  const q = typeof query === 'string' ? query.trim() : '';
+  if (!q || Array.from(q).length > 250) throw invalid('Enter a search between 1 and 250 characters.');
+  if (!Array.isArray(types) || !types.length || types.some(t => !['track', 'artist'].includes(t))) {
+    throw invalid('Search supports tracks and artists.');
+  }
+  limit = boundedLimit(limit, 10);
+  if (!Number.isInteger(offset) || offset < 0 || offset + limit > 1000) throw invalid('Search results end at item 1,000.');
+  return apiFetch('/search?' + new URLSearchParams({ q, type: [...new Set(types)].join(','), limit, offset }), { signal });
 }
 
-// Library
-
-export async function getLikedSongs(limit = 50, offset = 0) {
-  return apiFetch(`/me/tracks?limit=${limit}&offset=${offset}`);
+function trackParams(ids) {
+  if (!Array.isArray(ids) || ids.length > 40 || ids.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id))) {
+    throw invalid('Expected up to 40 track IDs.');
+  }
+  return new URLSearchParams({ uris: ids.map(id => 'spotify:track:' + id).join(',') });
+}
+export async function checkSavedTracks(ids, { signal } = {}) {
+  const params = trackParams(ids);
+  return ids.length ? apiFetch('/me/library/contains?' + params, { signal }) : [];
+}
+export async function saveTrack(id) { return apiFetch('/me/library?' + trackParams([id]), { method: 'PUT' }); }
+export async function removeTrack(id) { return apiFetch('/me/library?' + trackParams([id]), { method: 'DELETE' }); }
+export function getUserPlaylists(limit = 50, { signal } = {}) {
+  return apiFetch('/me/playlists?limit=' + boundedLimit(limit, 50), { signal });
+}
+export function getPlaylistItems(id, limit = 100, { signal } = {}) {
+  return apiFetch('/playlists/' + encodeURIComponent(id) + '/items?limit=' + boundedLimit(limit, 100), { signal });
 }

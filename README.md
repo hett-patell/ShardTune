@@ -4,9 +4,9 @@
 
 # ShardTune
 
-**Spotify controller + listening analytics for your browser.**
+**Spotify playback and queue controls for your browser.**
 
-Control playback, manage your queue, search tracks, track listening habits — without ever leaving your tab.
+Control playback, manage your queue, and find music without leaving your tab.
 
 ![Manifest V3](https://img.shields.io/badge/Manifest-V3-1db954?style=flat-square)
 ![Vanilla JS](https://img.shields.io/badge/Stack-Vanilla%20JS-f7df1e?style=flat-square)
@@ -20,57 +20,16 @@ Control playback, manage your queue, search tracks, track listening habits — w
 
 ## Why ShardTune?
 
-Most Spotify extensions give you a play/pause button and call it a day. ShardTune gives you the full picture — playback control, queue management, search, playlists, friend activity, and a complete analytics dashboard — all running locally in your browser with zero external dependencies.
-
-No frameworks. No build step. No servers collecting your data. Just vanilla JS talking directly to the Spotify Web API.
-
-Works on **Chrome, Brave, Edge**, and any Chromium-based browser.
-
----
+ShardTune is a lightweight browser popup for Spotify playback and device switching. It uses the official Spotify Web API, with no build step or ShardTune account.
 
 ## Features
 
-### Playback Control
-
-Full player controls right from the popup — no need to tab over to Spotify.
-
-- **Now Playing** — album art, live progress bar, waveform visualization
-- **Transport Controls** — play/pause, next/prev, shuffle, repeat (with visual repeat-one indicator)
-- **Volume Control** — with graceful handling for devices that don't support it
-- **Queue Management** — view and play upcoming tracks, auto-refreshes on track change
-- **Search** — find and play tracks or artists directly from the popup
-- **Add to Queue** — queue any search result with one click
-- **Like/Save** — save tracks to your library instantly
-- **Playlists** — open a playlist to browse its tracks and play any one in context, or play the whole thing
-- **Device Switching** — move playback between Spotify Connect devices
-- **Copy Track Link** — one-click copy to clipboard
-- **Sleep Timer** — 15/30/45/60 min presets or custom duration (up to 8 hours), with live countdown badge
-- **Session Stats** — minutes listened, skips, unique artists, day streak
-
-### Analytics Dashboard
-
-A full-page dashboard that breaks down your listening habits. All data is computed locally.
-
-- **Session Waveform** — energy curve of your current listening session
-- **Peak Hours** — discover when you listen most across a 24-hour breakdown
-- **Music Memory** — 7-day x 24-hour grid of your listening patterns
-- **Session Vibe** — mood and energy analysis for your current session
-- **Taste Profile** — energy, popularity, and variety metrics from your top tracks
-- **Library Stats** — liked songs count, unique artists, recent additions
-- **Top Artists & Tracks** — your most-played music, ranked over the last 4 weeks, 6 months, or all time
-- **Listening Log** — chronological history of recently played tracks
-- **Album Mosaic** — visual grid of your recent albums
-- **Friend Activity** — see what friends are playing in real time
-- **Vibe Sync** — compare your music taste with friends using multi-factor matching
-- **Share Card** — export your stats as a shareable PNG
-- **Export JSON** — download raw analytics data for backup or your own analysis
-
-### Smart Notifications
-
-- **Liked Song Alerts** — notifies you when a saved track comes on during shuffle
-- **Friend Activity** — heads up when someone you follow starts playing
-- **Focus Reminders** — gentle nudge after extended listening sessions
-- **Fully Configurable** — toggle each notification type independently in Settings
+- **Playback**: now playing, progress, play/pause, skip, repeat, shuffle, and volume when the device supports it.
+- **Queue and search**: inspect the queue, search tracks or artists, add tracks to the queue, and save tracks to your library.
+- **Playlists**: browse available playlist items or play a playlist in context. Some playlists may not expose their items through the API.
+- **Devices**: switch playback between available Spotify Connect devices.
+- **Sleep timer**: pause playback after a preset or custom interval.
+- **Themes**: Default, Editorial Light, Editorial Dark, and Terminal.
 
 ### Keyboard Shortcuts
 
@@ -86,9 +45,9 @@ Customize these at `chrome://extensions/shortcuts`.
 
 ## Getting Started
 
-ShardTune uses a **BYO-Client-ID** model — you register your own Spotify app and keep full control of your credentials. No middleman server, no telemetry.
+ShardTune uses your own Spotify app Client ID and connects directly to Spotify. A Client ID is not a Client Secret; never paste a Client Secret into the extension.
 
-> **Heads up:** Playback control (play/pause/skip/volume) requires **Spotify Premium**. That's a Spotify API restriction, not ours. Free accounts can still view now-playing info and analytics.
+> [Spotify Personal access](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers) has eligibility and account limits. Playback control requires Spotify Premium for the account using it. Premium does not grant broader distribution access.
 
 ### 1. Create a Spotify App
 
@@ -124,25 +83,32 @@ git clone https://github.com/hett-patell/ShardTune.git
 ## How It Works
 
 ```
-popup / dashboard  <──port──>  service worker (MV3)  <──Web API──>  Spotify
-                                    |
-                             chrome.storage.local
-                                    |
-                   content scripts on open.spotify.com (friend activity)
+popup  <──messages──>  MV3 service worker  <──Web API──>  Spotify
+                                |
+                       chrome.storage.local
 ```
 
-- **Auth** — OAuth 2.0 PKCE with loopback redirect. Tokens stored locally, refreshed with a mutex to prevent stampede.
-- **Polling** — Single-flight polling with fast interval when the popup is open, durable alarm fallback for service worker eviction. Respects `429 Retry-After`.
-- **Analytics** — 100% local computation. Peak hours, music memory, and streaks persist through write-through caching so MV3 worker eviction doesn't lose data.
-- **Energy Proxy** — Spotify has retired several Web API endpoints for new apps (audio-features, recommendations, related-artists), so energy is a deterministic proxy from popularity, duration, and explicitness — no deprecated calls.
+- **Sign-in**: OAuth 2.0 Authorization Code with PKCE and a loopback redirect. Credentials are stored by the extension on this browser profile.
+- **Playback refresh**: the popup follows playback while it is open. Keyboard shortcuts and the sleep timer can still act when it is closed.
+- **Privacy**: the extension sends authorization and playback requests to Spotify, and may check GitHub for updates. There is no ShardTune telemetry backend. The retired Friend Activity and derived listening analytics no longer run; updating does not automatically erase previously saved local data.
 
----
+## Development checks
 
-## Privacy
+Run the offline regression suite with Node.js 24+:
 
-Your data **never leaves your device**. No analytics servers, no tracking pixels, no third-party scripts. Everything lives in `chrome.storage.local`. One-click "Clear Analytics" in Settings wipes it all.
+```bash
+node --test
+```
 
----
+Tests use simulated Spotify responses, not a live Spotify account. To exercise the actual unpacked MV3 extension on a machine with Chromium and Python Playwright installed, run:
+
+```bash
+CHROMIUM=/path/to/chromium python tests/extension_smoke.py
+```
+
+For a no-browser fallback, `tests/popup_dom.py` documents the temporary jsdom setup. That suite verifies popup behavior with simulated extension messages, not Chromium rendering.
+
+Before calling a build ready to release, smoke-test it with your own eligible Spotify Personal app: complete sign-in, switch or select a device, test play/pause, open the queue, search for a track, and open an accessible followed playlist. Close the popup and verify that the browser shortcut and sleep timer still work. Reconnect only if Spotify reports an expired grant or missing permission.
 
 ## Tech Stack
 
@@ -159,19 +125,13 @@ Your data **never leaves your device**. No analytics servers, no tracking pixels
 
 ## Browser Support
 
-| Browser | Status |
-|---------|--------|
-| Brave | Primary, recommended |
-| Chrome | Fully supported |
-| Edge | Fully supported |
-| Any Chromium | Should work |
+Requires a Chromium-based browser with [Chrome 116-era](https://developer.chrome.com/blog/chrome-116-beta) extension and web APIs or later. Use a current version of Chrome, Brave, or Edge.
 
 ---
 
 ## Disclaimer
 
 - Not affiliated with, endorsed by, or sponsored by Spotify.
-- Friend Activity and Vibe Sync use an unofficial Spotify endpoint that may break without notice.
 - Playback control requires Spotify Premium (Spotify API restriction).
 
 ---
@@ -194,7 +154,7 @@ Your data **never leaves your device**. No analytics servers, no tracking pixels
 | [ShardShell](https://github.com/hett-patell/ShardShell) | PHP post-exploitation shell |
 | [ShardPass](https://github.com/hett-patell/ShardPass) | Minimal TOTP authenticator (Chrome MV3) |
 | [ShardPet](https://github.com/hett-patell/ShardPet) | Pixel-Pokémon browser extension |
-| [ShardTune](https://github.com/hett-patell/ShardTune) | Spotify controller + listening analytics (Chrome/Brave) |
+| [ShardTune](https://github.com/hett-patell/ShardTune) | Spotify controller (Chrome/Brave) |
 
 ---
 

@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+const html = readFileSync(new URL('../popup/popup.html', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../popup/popup.css', import.meta.url), 'utf8');
+
+test('popup has no inline script, event attributes or remote font dependencies', () => {
+  for (const script of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    assert.ok(/\bsrc=["'][^"']+["']/.test(script[1]) && !script[2].trim(), 'MV3 blocks inline scripts');
+  }
+  assert.doesNotMatch(html, /\son[a-z]+=\s*["']/i);
+  assert.doesNotMatch(css, /@import\b|url\(\s*["']?https?:/i);
+});
+
+test('transport, device and search are native controls and precede the queue', () => {
+  for (const id of ['play-btn','device-trigger','search-btn']) {
+    const control = html.match(new RegExp('<button\\b[^>]*\\bid="'+id+'"[^>]*>'));
+    assert.ok(control, id + ' needs keyboard button semantics');
+    assert.ok(control.index < html.indexOf('id="queue-list"'));
+  }
+  for (const id of ['progress-track','vol-track']) {
+    assert.ok(html.match(new RegExp('<input\\b(?=[^>]*\\bid="'+id+'")(?=[^>]*\\btype="range")[^>]*>')), id + ' needs native slider semantics');
+  }
+});
+
+test('metadata can link to its source with locally bundled Spotify marks', () => {
+  for (const color of ['black','white']) {
+    const logoPath = '../icons/spotify-logo-' + color + '.svg';
+    assert.ok(html.includes(logoPath), 'a legible official logo for ' + color + ' background variant');
+    assert.ok(readFileSync(new URL(logoPath,new URL('../popup/popup.html', import.meta.url)), 'utf8').includes('<svg'));
+  }
+});

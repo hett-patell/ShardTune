@@ -1,0 +1,1 @@
+The Spotify wordmarks are unmodified RGB SVGs from Spotify's [official logo pack](https://developer.spotify.com/images/guidelines/design/2024-spotify-full-logo.zip), used to attribute Spotify content under its [Design & Branding Guidelines](https://developer.spotify.com/personal/documentation/design). They are Spotify branding assets, not ShardTune logos.

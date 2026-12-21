@@ -1,16 +1,21 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "116",
   "name": "ShardTune",
   "version": "1.4.0",
-  "description": "Spotify desk controller + listening analytics",
-  "permissions": ["storage", "alarms", "tabs", "notifications", "webNavigation"],
+  "description": "A personal Spotify playback controller for your browser.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "webNavigation"
+  ],
   "host_permissions": [
-    "https://*.spotify.com/*",
+    "https://api.spotify.com/*",
     "https://accounts.spotify.com/*",
     "https://api.github.com/*"
   ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+    "extension_pages": "script-src 'self'; object-src 'self'; base-uri 'none'; frame-ancestors 'none'; connect-src 'self' https://api.spotify.com https://accounts.spotify.com https://api.github.com"
   },
   "background": {
     "service_worker": "background.js",
@@ -29,30 +34,23 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "content_scripts": [
-    {
-      "matches": ["https://open.spotify.com/*"],
-      "js": ["content/token-grabber.js"],
-      "run_at": "document_start",
-      "world": "MAIN"
-    },
-    {
-      "matches": ["https://open.spotify.com/*"],
-      "js": ["content/token-bridge.js"],
-      "run_at": "document_start"
-    }
-  ],
   "commands": {
     "toggle-playback": {
-      "suggested_key": { "default": "Alt+Shift+P" },
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
       "description": "Play/Pause"
     },
     "next-track": {
-      "suggested_key": { "default": "Alt+Shift+Right" },
+      "suggested_key": {
+        "default": "Alt+Shift+Right"
+      },
       "description": "Next track"
     },
     "prev-track": {
-      "suggested_key": { "default": "Alt+Shift+Left" },
+      "suggested_key": {
+        "default": "Alt+Shift+Left"
+      },
       "description": "Previous track"
     }
   }
