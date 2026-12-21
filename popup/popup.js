@@ -451,6 +451,7 @@ function selectSearchMode(podcasts) {
   podcastMode = podcasts;
   searchResults.hidden = podcasts;
   podcastResults.hidden = !podcasts;
+  $('podcast-source').hidden = !podcasts;
   searchInput.placeholder = podcasts ? 'Show or episode' : 'Track or artist';
   searchTabs.forEach((tab, index) => {
     const selected = podcasts === (index === 1);
@@ -490,10 +491,6 @@ function searchCatalog() {
   const query = searchInput.value.trim();
   if (query.length < 2) {
     searchHint();
-    return;
-  }
-  if (!sessionReady) {
-    searchDisconnected();
     return;
   }
   currentSearchResults().innerHTML = '<p class="empty">Searching…</p>';

@@ -17,6 +17,18 @@ class CatalogSmoke(Popup):
         self.assertEqual(self.wait_for('play')['uris'], ['spotify:track:6rqhFgbbKwnb9MLmUQDhG6'])
         self.assertEqual(self.errors, [])
 
+    def test_catalog_search_does_not_wait_for_playback_poll(self):
+        self.page.evaluate("""
+          localStorage.setItem('shardtune-test-storage',
+            JSON.stringify({access_token:'fixture-session'}));
+        """)
+        self.page.reload()
+        self.wait_until("window.ports.length > 0")
+        self.page.locator('#search-btn').click()
+        self.page.locator('#search-input').fill('fixture')
+        self.assertEqual(self.wait_for('search')['query'], 'fixture')
+        self.assertEqual(self.errors, [])
+
     def test_podcasts_change_search_scope_and_use_spotify_links(self):
         self.connect()
         self.page.locator('#search-btn').click()
@@ -48,6 +60,9 @@ class CatalogSmoke(Popup):
         self.page.locator('#playlist-link-open').click()
         m = self.wait_for('get-playlist-tracks')
         self.assertEqual((m['playlistId'], m['offset'], m['limit']), (playlist_id, 0, 50))
+        self.assertEqual(self.page.locator('#playlist-source').get_attribute('href'),
+                         'https://open.spotify.com/playlist/' + playlist_id)
+        self.assertTrue(self.page.locator('#playlist-source .brandmark:visible').is_visible())
         page = {'items':[{'item':track('6rqhFgbbKwnb9MLmUQDhG6','Fixture Track')}] + [{'item':None}]*49,
                 'next': 'https://api.spotify.com/v1/playlists/example/items?offset=50', 'total':51,
                 'offset':0, 'limit':50}

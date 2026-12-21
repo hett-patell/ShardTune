@@ -622,14 +622,14 @@ export async function addToQueue(uri, deviceId) {
 
 // Search
 
-export async function search(query, types = ['track', 'artist'], limit = 10) {
+export async function search(query, types = ['track', 'artist'], limit = 10, sessionId) {
   const params = new URLSearchParams({
     q: query,
     type: types.join(','),
     limit: String(limit),
     best_match: 'true'
   });
-  return apiFetch(`/search?${params}`);
+  return apiFetch(`/search?${params}`, undefined, sessionId);
 }
 
 // Library

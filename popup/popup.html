@@ -122,6 +122,7 @@
         <div id="search-results" class="rows">
           <div id="music-search-results" role="tabpanel" aria-labelledby="search-music-tab" aria-live="polite" tabindex="0"></div>
           <div id="podcast-search-results" role="tabpanel" aria-labelledby="search-podcasts-tab" aria-live="polite" tabindex="0" hidden></div>
+          <a id="podcast-source" class="source catalog-source" href="https://open.spotify.com/" aria-label="Open Spotify" target="_blank" rel="noopener noreferrer" hidden><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
         </div>
       </section>
       <section data-panel="devices" hidden>
@@ -143,7 +144,7 @@
       <section data-panel="playlist" hidden>
         <div class="panel-actions">
           <button id="playlist-play" class="pill primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="ui.svg#play"></use></svg> Play all</button>
-          <a id="playlist-source" class="text-btn" target="_blank" rel="noopener noreferrer">Open in Spotify</a>
+          <a id="playlist-source" class="source catalog-source" aria-label="Open this playlist in Spotify" target="_blank" rel="noopener noreferrer"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
         </div>
         <p id="playlist-page-status" class="hint" role="status"></p>
         <div id="playlist-items" class="rows" aria-live="polite"></div>

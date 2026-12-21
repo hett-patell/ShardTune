@@ -773,7 +773,7 @@ async function handlePortMessage(msg, port) {
         break;
       }
       case 'search': {
-        const results = await spotify.search(msg.query, msg.types, msg.limit);
+        const results = await spotify.search(msg.query, msg.types, msg.limit, requestSession);
         if (!(await sessionCurrent())) return;
         port.postMessage({ type: 'search-results', data: results, seq: msg.seq });
         break;
