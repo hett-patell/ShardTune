@@ -123,6 +123,10 @@ dialog::backdrop {background:var(--bg)}
 .sheet-body {padding:18px;min-width:0;max-width:100%}
 .sheet-body .rows {margin-top:10px}
 .sheet-body .row {min-height:44px}
+dialog:has([data-panel="artist-releases"]:not([hidden])) #sheet-title {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#artist-releases-list section {margin-block-end:14px}
+:root[data-theme="record-sleeve"] #artist-releases-link .on-dark {display:none}
+:root[data-theme="record-sleeve"] #artist-releases-link .on-light {display:block}
 .sheet-body .wide-input {width:100%;margin:3px 0 5px}
 .setting + .setting {border-top:1px solid var(--line);margin-top:19px;padding-top:15px}
 .setting h3 {font-size:15px;margin-bottom:9px}

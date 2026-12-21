@@ -40,7 +40,7 @@ const authErrorReady = getRuntimeSession('authError').then(value => {
 const SESSION_ACTIONS = new Set([
   'play', 'pause', 'next', 'previous', 'seek', 'volume', 'shuffle', 'repeat', 'transfer',
   'get-devices', 'get-queue', 'get-profile', 'get-history',
-  'check-saved', 'toggle-save', 'get-playlists', 'play-playlist', 'get-top-items',
+  'get-artist-releases', 'check-saved', 'toggle-save', 'get-playlists', 'play-playlist', 'get-top-items',
   'get-playlist-tracks', 'add-to-queue', 'search', 'get-liked-songs', 'get-analytics', 'get-music-memory', 'get-sleep'
 ]);
 let sessionRevision = 0;
@@ -748,6 +748,12 @@ async function handlePortMessage(msg, port) {
         });
         break;
       }
+      case 'get-artist-releases': {
+        const data = await spotify.getArtistReleases(msg.artistId, msg.offset, requestSession);
+        if (!(await sessionCurrent())) return;
+        port.postMessage({ type: 'artist-releases', artistId: msg.artistId, offset: msg.offset, seq: msg.seq, data });
+        break;
+      }
       case 'get-update-info': {
         const updateInfo = await getUpdateInfo();
         port.postMessage({ type: 'update-info', data: updateInfo });
@@ -812,6 +818,9 @@ async function handlePortMessage(msg, port) {
       message = { type: 'playlist-tracks', data: { playlistId: msg.playlistId, contextUri: msg.contextUri, error } };
     } else if (msg.action === 'search') {
       message = { type: 'search-results', seq: msg.seq, error: err.message };
+    } else if (msg.action === 'get-artist-releases') {
+      message = { type: 'artist-releases', artistId: msg.artistId, offset: msg.offset, seq: msg.seq,
+        error: err.status === 404 ? 'This artist is no longer available on Spotify.' : err.message };
     } else if (msg.action === 'get-liked-songs' || msg.action === 'get-devices') {
       message = { type: msg.action === 'get-liked-songs' ? 'liked-songs' : 'devices', data: { error: err.message } };
     } else {

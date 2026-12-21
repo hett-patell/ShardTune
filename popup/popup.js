@@ -1,5 +1,6 @@
 import { esc, safeImg, fmt } from '../utils/dom.js';
 import { initTheme } from '../utils/theme.js';
+import { artistBrowseAction, bindArtistBrowser } from './artist-releases.js';
 
 initTheme();
 
@@ -25,6 +26,7 @@ function connectPort() {
 function handleDisconnect(connection) {
   if (port !== connection) return;
   port = null;
+  if (activePanel === 'artist-releases') closeSheet();
   sessionReady = false;
   resetPlayerDataRequests();
   resetControls();
@@ -153,6 +155,11 @@ let activePanel = null;
 let sheetOpener = null;
 let selectedPlaylist = null;
 let playlistOpener = null;
+let artistOpener = null;
+const artistBrowser = bindArtistBrowser({
+  send, list: $('artist-releases-list'), more: $('artist-releases-more'),
+  status: $('artist-releases-status'), link: $('artist-releases-link'),
+});
 
 // --- Greeting ---
 
@@ -259,7 +266,8 @@ els.changeClientIdBtn.addEventListener('click', () => {
 // --- Trays ---
 
 function openSheet(panel, title, opener, focus = els.settingsBack) {
-  const back = panel === 'playlist' ? 'Back to playlists'
+  const back = panel === 'artist-releases' ? 'Back to search'
+    : panel === 'playlist' ? 'Back to playlists'
     : opener === els.settingsAuthBtn ? 'Back to welcome' : 'Back to player';
   setButtonLabel(els.settingsBack, back);
   for (const section of panels) section.hidden = section.dataset.panel !== panel;
@@ -275,7 +283,11 @@ function openSheet(panel, title, opener, focus = els.settingsBack) {
 
 function closeSheet() {
   if (!els.sheet.open) return;
-  if (activePanel === 'search') resetSearch();
+  if (activePanel === 'artist-releases') {
+    artistBrowser.close();
+    artistOpener = null;
+    resetSearch();
+  } else if (activePanel === 'search') resetSearch();
   activePanel = null;
   playlistOpener = selectedPlaylist = null;
   els.sheetToast.textContent = '';
@@ -285,7 +297,11 @@ function closeSheet() {
 }
 
 function backFromSheet() {
-  if (activePanel === 'playlist') {
+  if (activePanel === 'artist-releases') {
+    artistBrowser.close();
+    openSheet('search', 'Search', undefined, artistOpener?.isConnected ? artistOpener : searchInput);
+    artistOpener = null;
+  } else if (activePanel === 'playlist') {
     openSheet('playlists', 'Playlists');
     if (playlistOpener?.isConnected) playlistOpener.focus();
     playlistOpener = selectedPlaylist = null;
@@ -461,7 +477,7 @@ function renderSearchRow(item, type) {
       <span class="row-art${isArtist ? ' round' : ''}">${img ? `<img src="${safeImg(img)}" alt="">` : ''}</span>
       <span><span class="row-name">${name}</span><span class="row-sub">${esc(subtitle)}</span></span>
     </button>
-    ${isArtist ? '' : `<button type="button" class="icon-btn search-action-btn" data-uri="${uri}" aria-label="Add ${name} to queue" title="Add to queue">
+    ${isArtist ? artistBrowseAction(item.uri, item.name) : `<button type="button" class="icon-btn search-action-btn" data-uri="${uri}" aria-label="Add ${name} to queue" title="Add to queue">
       <svg class="icon" aria-hidden="true"><use href="ui.svg#plus"></use></svg>
     </button>`}
   </div>`;
@@ -529,6 +545,14 @@ function renderSearchResults(data, error) {
     });
   });
 }
+
+searchResults.addEventListener('click', event => {
+  const button = event.target.closest('.artist-browse');
+  if (!button || activePanel !== 'search' || !authenticated) return;
+  artistOpener = button;
+  openSheet('artist-releases', 'Releases: ' + (button.dataset.artistName || 'Artist'));
+  artistBrowser.open(button.dataset.artistId);
+});
 
 // --- Waveform ---
 
@@ -1390,6 +1414,9 @@ function handleMessage(msg) {
     case 'playlist-tracks':
       if (!authenticated) return;
       renderPlaylistTracks(msg.data);
+      break;
+    case 'artist-releases':
+      if (authenticated && activePanel === 'artist-releases') artistBrowser.receive(msg);
       break;
     case 'update-info':
       showUpdateStatus(msg.data);

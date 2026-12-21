@@ -129,6 +129,12 @@
         <div class="panel-actions"><button id="playlist-play" class="pill primary" type="button"><svg class="icon" aria-hidden="true"><use href="ui.svg#play"></use></svg> Play all</button></div>
         <div id="playlist-items" class="rows" aria-live="polite"></div>
       </section>
+      <section data-panel="artist-releases" hidden>
+        <a id="artist-releases-link" class="source" target="_blank" rel="noopener noreferrer" aria-label="View this artist on Spotify"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
+        <p id="artist-releases-status" class="hint" role="status"></p>
+        <div id="artist-releases-list" class="rows"></div>
+        <button id="artist-releases-more" class="pill" type="button" hidden>Load more</button>
+      </section>
       <section data-panel="sleep" hidden>
         <p class="hint">Pause Spotify after a set time, even when you close this popup.</p>
         <div id="sleep-dropdown">

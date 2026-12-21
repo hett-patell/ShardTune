@@ -1,3 +1,4 @@
+import { artistReleasePage, artistReleasesPath } from './artist-releases.js';
 import * as storage from './storage.js';
 
 const SCOPES = [
@@ -426,7 +427,8 @@ async function apiFetch(endpoint, options = {}, expectedSession) {
   if (!sessionId) throw reauthorize();
   // Bucket membership is not published. A quota error blocks the affected
   // operation across item IDs and pages, without disabling unrelated features.
-  const path = endpoint.split('?', 1)[0].replace(/^\/playlists\/[^/]+\/items$/, '/playlists/{id}/items');
+  const path = endpoint.split('?', 1)[0].replace(/^\/playlists\/[^/]+\/items$/, '/playlists/{id}/items')
+    .replace(/^\/artists\/[^/]+\/albums$/, '/artists/{id}/albums');
   const key = `${options.method ?? 'GET'} ${path}`;
   await checkCooldown(key, 'api');
 
@@ -574,6 +576,12 @@ export async function saveTrack(id) {
 export async function removeTrack(id) {
   const uris = encodeURIComponent(`spotify:track:${id}`);
   return apiFetch(`/me/library?uris=${uris}`, { method: 'DELETE' });
+}
+
+export async function getArtistReleases(artistId, offset = 0, sessionId) {
+  const path = artistReleasesPath(artistId, offset);
+  const page = await apiFetch(path, undefined, sessionId);
+  return artistReleasePage(page, artistId, offset);
 }
 
 const TRACK_BATCH_LIMIT = 100;

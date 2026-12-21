@@ -43,6 +43,7 @@ Full player controls right from the popup — no need to tab over to Spotify.
 - **Like/Save** — save tracks to your library instantly
 - **Playlists** — browse tracks in playlists you own or collaborate on. Play a listed track in context or play the whole playlist where Spotify permits it.
 - **Device Switching** — move playback between Spotify Connect devices
+- **Artist releases** — select **Browse** beside an artist in Search to see their albums, singles, appearances and compilations. Select **Load more** for the next page, or open a release on Spotify. Clicking the artist name still plays the artist.
 - **Copy Track Link** — one-click copy to clipboard
 - **Sleep Timer** — 15/30/45/60 min presets or custom duration (up to 8 hours), with live countdown badge
 - **Session Stats** — minutes listened, skips, unique artists, day streak
