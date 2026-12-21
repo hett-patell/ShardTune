@@ -1,5 +1,5 @@
 import { esc, safeImg, fmt } from '../utils/dom.js';
-import { parsePlaylistLink, playlistPageView } from '../utils/playlist-link.js';
+import { parsePlaylistLink, playlistPageView, PLAYLIST_PAGE_SIZE } from '../utils/playlist-link.js';
 import { initTheme } from '../utils/theme.js';
 import { artistBrowseAction, bindArtistBrowser } from './artist-releases.js';
 import { podcastResultsHTML } from './podcast-search.js';
@@ -1004,13 +1004,14 @@ function renderQueue(data) {
 
 // --- Playlists ---
 
-const PLAYLIST_PAGE_SIZE = 50;
 const playlistLinkInput = $('playlist-link-input');
 const playlistLinkError = $('playlist-link-error');
 const playlistPrev = $('playlist-prev');
 const playlistNext = $('playlist-next');
 const playlistRetry = $('playlist-retry');
 const playlistPageStatus = $('playlist-page-status');
+const playlistSource = $('playlist-source');
+const playlistPageControls = [playlistPrev, playlistNext, playlistRetry];
 let playlistRequestSeq = 0;
 
 function clearPlaylistLink() {
@@ -1065,11 +1066,13 @@ $('playlists-btn').addEventListener('click', e => {
   openSheet('playlists', 'Playlists', e.currentTarget);
 });
 
-function playFromPlaylist(uri) {
-  if (!selectedPlaylist || els.playlistPlay.disabled) return;
-  const { contextUri } = selectedPlaylist;
-  if (uri && !uri.startsWith('spotify:track:')) return;
-  const command = uri ? { action: 'play', contextUri, offset: { uri } } : { action: 'play-playlist', contextUri };
+function playFromPlaylist(position = null) {
+  const playlist = selectedPlaylist;
+  if (!playlist?.canPlayContext) return;
+  if (position !== null && (playlist.loading || !Number.isSafeInteger(position) || position < 0)) return;
+  const { contextUri } = playlist;
+  const command = position === null ? { action: 'play-playlist', contextUri }
+    : { action: 'play', contextUri, offset: { position } };
   if (!send({ ...command, deviceId: lastDeviceId })) {
     showToast('Could not reach ShardTune. Try again.');
     return;
@@ -1082,14 +1085,14 @@ function playFromPlaylist(uri) {
 els.playlistPlay.addEventListener('click', () => playFromPlaylist());
 els.playlistItems.addEventListener('click', e => {
   const row = e.target.closest('button.pl-track');
-  if (row) playFromPlaylist(row.dataset.uri);
+  if (row) playFromPlaylist(Number(row.dataset.position));
 });
 
 function openPlaylistBrowser(pid, name, opener) {
   const contextUri = 'spotify:playlist:' + pid;
-  selectedPlaylist = { pid, contextUri, history: [], loading: false };
+  selectedPlaylist = { pid, contextUri, history: [], loading: false, canPlayContext: false };
   playlistOpener = opener;
-  $('playlist-source').href = 'https://open.spotify.com/playlist/' + pid;
+  playlistSource.href = 'https://open.spotify.com/playlist/' + pid;
   openSheet('playlist', name);
   requestPlaylistPage(0);
 }
@@ -1101,13 +1104,15 @@ function requestPlaylistPage(offset) {
   p.offset = offset;
   p.nextOffset = null;
   p.seq = ++playlistRequestSeq;
-  els.playlistPlay.disabled = true;
+  els.playlistPlay.disabled = !p.canPlayContext;
+  p.pageOpener = playlistPageControls.includes(document.activeElement) ? document.activeElement : null;
+  playlistPageStatus.textContent = 'Loading playlist items…';
+  if (p.pageOpener) playlistPageStatus.focus({ preventScroll: true });
   playlistPrev.hidden = !p.history.length;
   playlistPrev.disabled = true;
   playlistNext.hidden = playlistRetry.hidden = true;
-  playlistPageStatus.textContent = '';
   els.playlistItems.setAttribute('aria-busy', 'true');
-  els.playlistItems.innerHTML = '<p class="empty">Loading playlist items…</p>';
+  els.playlistItems.replaceChildren();
   if (!send({ action: 'get-playlist-tracks', playlistId: p.pid, offset, limit: PLAYLIST_PAGE_SIZE, seq: p.seq })) {
     showPlaylistReadError('Could not reach ShardTune. Try again.');
   }
@@ -1132,37 +1137,53 @@ playlistRetry.addEventListener('click', () => {
   if (selectedPlaylist) requestPlaylistPage(selectedPlaylist.offset);
 });
 
-function showPlaylistReadError(message) {
-  if (!selectedPlaylist) return;
-  selectedPlaylist.loading = false;
-  els.playlistPlay.disabled = true;
+function restorePlaylistPageFocus(p, preferred = p.pageOpener) {
+  const restore = p.pageOpener && document.activeElement === playlistPageStatus;
+  p.pageOpener = null;
+  if (!restore) return;
+  const target = [preferred, playlistNext, playlistPrev, playlistSource]
+    .find(control => control && !control.hidden && !control.disabled);
+  target?.focus();
+}
+
+function showPlaylistReadError(message, status) {
+  const p = selectedPlaylist;
+  if (!p) return;
+  p.loading = false;
+  if (status === 403 || status === 404) p.canPlayContext = false;
+  els.playlistPlay.disabled = !p.canPlayContext;
+  playlistPageStatus.textContent = '';
   els.playlistItems.removeAttribute('aria-busy');
   els.playlistItems.innerHTML = `<p class="empty">${esc(message)}</p>`;
   playlistPrev.disabled = false;
   playlistNext.hidden = true;
   playlistRetry.hidden = false;
+  restorePlaylistPageFocus(p, playlistRetry);
 }
 
 function renderPlaylistTracks(data) {
   const p = selectedPlaylist;
   if (activePanel !== 'playlist' || !p?.loading || data?.playlistId !== p.pid ||
       data.offset !== p.offset || data.seq !== p.seq) return;
-  if (data.error) return showPlaylistReadError(data.error);
-  const view = playlistPageView(data.items, p.offset);
+  if (data.error) return showPlaylistReadError(data.error, data.status);
+  const view = playlistPageView(data.items, p.offset, p.pid);
   if (!view) return showPlaylistReadError('Could not read Spotify’s playlist response.');
   p.loading = false;
   p.nextOffset = view.nextOffset;
+  p.canPlayContext = view.total === null
+    ? p.canPlayContext || view.count > 0 || view.nextOffset !== null : view.total > 0;
   playlistNext.hidden = p.nextOffset == null;
   playlistPrev.disabled = false;
-  els.playlistPlay.disabled = !view.rows.some(row => row.item.type === 'track');
+  els.playlistPlay.disabled = !p.canPlayContext;
   els.playlistItems.removeAttribute('aria-busy');
   const start = p.offset + 1, end = p.offset + view.count;
   playlistPageStatus.textContent = view.count
     ? `Playlist positions ${start}–${end}${view.total == null ? '' : ' of ' + view.total}` : '';
   if (!view.rows.length) {
-    const empty = !view.count && !p.offset && (view.total == null || view.total === 0);
+    const empty = !p.canPlayContext && view.nextOffset === null && !p.offset;
     els.playlistItems.innerHTML = empty ? '<p class="empty">This playlist is empty.</p>'
       : '<p class="empty">No playable items on this page.</p>';
+    restorePlaylistPageFocus(p);
     return;
   }
   els.playlistItems.innerHTML = view.rows.map(({ item, position, episodeUrl }) => {
@@ -1177,8 +1198,9 @@ function renderPlaylistTracks(data) {
       <span class="row-time">${fmt(item.duration_ms || 0)}</span>`;
     return episodeUrl
       ? `<a class="row pl-episode" href="${esc(episodeUrl)}" target="_blank" rel="noopener noreferrer">${contents}</a>`
-      : `<button type="button" class="row pl-track" data-uri="${esc(item.uri)}">${contents}</button>`;
+      : `<button type="button" class="row pl-track" data-position="${position - 1}">${contents}</button>`;
   }).join('');
+  restorePlaylistPageFocus(p);
 }
 
 // --- Transport Controls ---

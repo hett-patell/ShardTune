@@ -721,8 +721,8 @@ test('a shared playlist reads one authenticated items page without ownership che
     expect((await open(1, 'https://example.invalid/anything')).error).toMatch(/invalid.*ID/i);
     expect(calls).toHaveLength(0);
     expect((await open(2)).items).toEqual(items);
-    expect((await open(3)).error).toMatch(/access.*playlist/i);
-    expect((await open(4)).error).toMatch(/not found|unavailable/i);
+    expect(await open(3)).toMatchObject({ status: 403, error: expect.stringMatching(/access.*playlist/i) });
+    expect(await open(4)).toMatchObject({ status: 404, error: expect.stringMatching(/not found|unavailable/i) });
     expect((await open(5)).error).toMatch(/quota.*3 min/i);
     expect((await open(6)).error).toMatch(/quota.*3 min/i);
     expect(calls).toHaveLength(4);

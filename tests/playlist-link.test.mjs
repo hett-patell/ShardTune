@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 
 const id = '3cEYpjA9oz9GiPac4AsH4n';
 const web = 'https://open.spotify.com/playlist/' + id;
+const itemsUrl = 'https://api.spotify.com/v1/playlists/' + id + '/items';
 const sample = (type, extra = {}) => ({ type, uri: 'spotify:' + type + ':' + id, name: type, ...extra });
 const link = () => import('../utils/playlist-link.js');
 
@@ -38,19 +39,50 @@ test('playlist pages use one known API path, bounded offsets, and no user-suppli
 
 test('paging counts Spotify positions, including unavailable entries, and never follows next URLs', async () => {
   const { playlistPageView } = await link();
-  const view = playlistPageView({total:72,next:'https://unused.invalid/not-fetched',items:[
+  const view = playlistPageView({total:92,next:itemsUrl + '?limit=20&offset=70',items:[
     {item:null}, {item:sample('track')}, {item:sample('track', {is_local:true})},
     {track:sample('episode')}, {item:sample('show')}, {item:sample('track',{is_playable:false})}
-  ]}, 50);
+  ]}, 50, id);
   expect(view.rows.map(row => [row.position, row.item.type])).toEqual([[52,'track'],[54,'episode']]);
   expect(view.rows[0].episodeUrl).toBeNull();
   expect(view.rows[1].episodeUrl).toBe('https://open.spotify.com/episode/' + id);
-  expect(view.nextOffset).toBe(56);
-  expect(view.total).toBe(72);
+  expect(view.nextOffset).toBe(70);
+  expect(view.total).toBe(92);
   expect(view.count).toBe(6);
-  expect(playlistPageView({items:[],next:'also-unused',total:0}, 0).nextOffset).toBeNull();
-  expect(playlistPageView({items:[{item:null}],next:null,total:1}, 0).rows).toEqual([]);
-  expect(playlistPageView({items:null}, 0)).toBeNull();
+  expect(playlistPageView({items:[],next:'also-unused',total:0}, 0, id).nextOffset).toBeNull();
+  expect(playlistPageView({items:[{item:null}],next:null,total:1}, 0, id).rows).toEqual([]);
+  expect(playlistPageView({items:null}, 0, id)).toBeNull();
+});
+
+test('an empty playlist page can still have a valid later page', async () => {
+  const { playlistPageView } = await link();
+  const view = playlistPageView({items:[],next:itemsUrl + '?offset=20',total:25}, 0, id);
+  expect(view.rows).toEqual([]);
+  expect(view.nextOffset).toBe(20);
+});
+
+test('next must identify a strictly later page of the same Spotify playlist', async () => {
+  const { playlistPageView } = await link();
+  for (const next of [
+    itemsUrl + '?offset=40', itemsUrl + '?offset=20', itemsUrl + '?offset=60.5',
+    itemsUrl + '?offset=60&offset=80', itemsUrl + '?offset=9007199254740991',
+    itemsUrl.replace(id, '1S74b33a2GLFlky2CyPPxv') + '?offset=60',
+    itemsUrl.replace('api.spotify.com', 'example.invalid') + '?offset=60'
+  ]) {
+    expect(playlistPageView({items:[{item:sample('track')}],next,total:100}, 40, id).nextOffset).toBeNull();
+  }
+});
+
+test('only twenty items are shown even if the API response is larger than a browse page', async () => {
+  const { playlistPageView } = await link();
+  const items = Array.from({length:25}, () => ({item:sample('track')}));
+  expect(playlistPageView({items,next:null,total:25}, 0, id).rows).toHaveLength(20);
+});
+
+test('a content-restricted playlist track is not presented as playable without is_playable', async () => {
+  const { playlistPageView } = await link();
+  const items = [{item:sample('track', {restrictions:{reason:'explicit'}})}, {item:sample('track')}];
+  expect(playlistPageView({items,next:null,total:2}, 0, id).rows.map(row => row.position)).toEqual([2]);
 });
 
 test('missing or inaccessible playlists do not look empty; an explicit cooldown keeps its retry time', async () => {

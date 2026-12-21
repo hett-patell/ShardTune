@@ -814,7 +814,7 @@ async function handlePortMessage(msg, port) {
     let message;
     if (msg.action === 'get-playlist-tracks') {
       message = { type: 'playlist-tracks', data: {
-        playlistId: msg.playlistId, offset: msg.offset, seq: msg.seq, error: playlistErrorMessage(err)
+        playlistId: msg.playlistId, offset: msg.offset, seq: msg.seq, status: err.status, error: playlistErrorMessage(err)
       } };
     } else if (msg.action === 'search') {
       message = { type: 'search-results', seq: msg.seq, error: err.message };

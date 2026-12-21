@@ -144,15 +144,15 @@
       <section data-panel="playlist" hidden>
         <div class="panel-actions">
           <button id="playlist-play" class="pill primary" type="button" disabled><svg class="icon" aria-hidden="true"><use href="ui.svg#play"></use></svg> Play all</button>
-          <a id="playlist-source" class="source catalog-source" aria-label="Open this playlist in Spotify" target="_blank" rel="noopener noreferrer"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
+          <div id="playlist-pages" class="panel-actions" role="group" aria-label="Playlist pages">
+            <button id="playlist-prev" class="pill" type="button" hidden>Previous page</button>
+            <button id="playlist-next" class="pill" type="button" hidden>Next page</button>
+            <button id="playlist-retry" class="pill" type="button" hidden>Try again</button>
+          </div>
         </div>
-        <p id="playlist-page-status" class="hint" role="status"></p>
+        <p id="playlist-page-status" class="hint" role="status" tabindex="-1"></p>
         <div id="playlist-items" class="rows" aria-live="polite"></div>
-        <div class="panel-actions" aria-label="Playlist pages">
-          <button id="playlist-prev" class="pill" type="button" hidden>Previous page</button>
-          <button id="playlist-next" class="pill" type="button" hidden>Next page</button>
-          <button id="playlist-retry" class="pill" type="button" hidden>Try again</button>
-        </div>
+        <a id="playlist-source" class="source catalog-source" aria-label="Open this playlist in Spotify" target="_blank" rel="noopener noreferrer"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
       </section>
       <section data-panel="artist-releases" hidden>
         <a id="artist-releases-link" class="source" target="_blank" rel="noopener noreferrer" aria-label="View this artist on Spotify"><img class="brandmark on-dark" src="../icons/spotify-logo-white.svg" alt="Spotify"><img class="brandmark on-light" src="../icons/spotify-logo-black.svg" alt="Spotify"></a>
