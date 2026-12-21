@@ -39,6 +39,7 @@ Full player controls right from the popup — no need to tab over to Spotify.
 - **Volume Control** — with graceful handling for devices that don't support it
 - **Queue Management** — view and play upcoming tracks, auto-refreshes on track change
 - **Search** — find and play tracks or artists directly from the popup. Best Match appears only when Spotify returns one.
+- **Podcasts** — switch Search to Podcasts to find shows and episodes, see Spotify’s optional Best Match, and open results in Spotify.
 - **Add to Queue** — queue any search result with one click
 - **Like/Save** — save tracks to your library instantly
 - **Playlists** — choose one from your library or paste an `open.spotify.com/playlist/…` link or `spotify:playlist:…` URI. Browse tracks and episodes 50 items at a time. [Spotify Personal](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026) allows reading accessible user-owned playlists without owning or collaborating on them. Private or Spotify editorial playlists can still be unavailable. Tracks play in playlist context; episodes link to Spotify. Browsing never starts playback.
@@ -156,6 +157,12 @@ ShardTune stores its listening analytics locally and calls only Spotify’s docu
 | **Dependencies** | Zero |
 | **Build step** | None |
 | **Storage** | chrome.storage.local |
+
+---
+
+## Tests
+
+Run `bun test` for local unit and service-worker checks. To exercise the actual popup HTML and JavaScript with mock Spotify data, install Playwright and run `CHROMIUM=/path/to/chromium python tests/catalog_smoke.py`. These checks do not use your Spotify account.
 
 ---
 
